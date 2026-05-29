@@ -1,0 +1,6 @@
+/target
+examples/build/
+test_project/
+*.pdf
+*.png
+*.html

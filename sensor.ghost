@@ -1,0 +1,57 @@
+# Ghost v0.1 — AI Sensor Demo
+# Run: ghc run sensor.ghost
+
+async task read_sensor()
+    let raw = random()
+    let scaled = raw * 100.0
+    return scaled
+
+async task train(weights, input, target)
+    let prediction = weights * input
+    let error = target - prediction
+    let loss = error * error
+
+    if loss > 0.01
+        reward weights by loss
+    else
+        punish weights by 0.01
+
+    return loss
+
+async task main()
+    let model = tensor(4)
+    let sensor_data = tensor(4)
+    changeable step = 0
+
+    println("Ghost AI Sensor Demo")
+    println("━━━━━━━━━━━━━━━━━━━━")
+
+    loop
+        if step >= 8
+            break
+
+        changeable i = 0
+        loop
+            if i >= 4
+                break
+            sensor_data[i] = read_sensor()
+            i = i + 1
+
+        let loss = train(model, sensor_data, 1.0)
+        mutate_lifecycle model by 0.05
+
+        print("step ")
+        print(step)
+        print("  loss: ")
+        print(loss)
+        print("  model: ")
+        model.show()
+        println("---")
+
+        step = step + 1
+        wait 300
+
+    println("Training complete!")
+    print("Final model: ")
+    model.show()
+    println("Done.")

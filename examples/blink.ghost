@@ -1,0 +1,27 @@
+# Ghost v0.1 — Blink simulation on OS
+# Shows how embedded patterns look when running on the VM
+# Run: ghc run examples/blink.ghost
+
+async task toggle(pin)
+    if pin == 1
+        println("GPIO1: HIGH")
+    else
+        println("GPIO1: LOW")
+
+async task main()
+    let led = 1
+    changeable count = 0
+
+    println("Ghost Blink Demo (simulated on OS)")
+    println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+    loop
+        count = count + 1
+        if count > 5
+            println("Blink complete!")
+            break
+
+        toggle(led)
+        wait 500
+        toggle(0)
+        wait 500

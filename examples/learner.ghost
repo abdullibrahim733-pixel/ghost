@@ -1,0 +1,31 @@
+# Ghost v0.1 — AI Training Loop Demo on OS
+# Demonstrates: tensor, reward, punish, mutate_lifecycle, and plasticity
+# Run: ghc run examples/learner.ghost
+
+async task main()
+    let w = tensor(3)
+    let target = tensor(3)
+    let lr = 0.01
+    changeable epoch = 0
+
+    println("Ghost AI Training Demo")
+    print("Initial weights: ")
+    w.show()
+
+    loop
+        if epoch >= 10
+            break
+
+        reward w by 0.5
+        mutate_lifecycle w by 0.01
+
+        epoch = epoch + 1
+        print("epoch ")
+        print(epoch)
+        print("  weights: ")
+        w.show()
+        wait 200
+
+    print("Final weights: ")
+    w.show()
+    println("Training complete!")

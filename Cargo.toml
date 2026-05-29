@@ -1,0 +1,12 @@
+[package]
+name = "ghc"
+version = "0.1.0"
+edition = "2021"
+description = "Ghost embedded edge AI language compiler"
+
+[dependencies]
+# CLI argument parsing
+clap = { version = "4", features = ["derive"] }
+
+# LLVM bindings (v0.2+ — native codegen for STM32F4)
+# inkwell = { version = "0.4", features = ["target-ARM"] }

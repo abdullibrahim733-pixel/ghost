@@ -1,0 +1,33 @@
+# Ghost v0.1 — Hello World on OS
+# Run: ghc run examples/hello.ghost
+
+async task main()
+    println("Hello from Ghost!")
+    println("Running on Linux via the Ghost VM")
+    println()
+
+    let name = "Ghost"
+    let version = 1
+    let pi = 3.14159
+
+    print("Language: ")
+    println(name)
+    print("Version: ")
+    println(version)
+    print("Pi: ")
+    println(pi)
+    println()
+
+    println("All builtins:")
+    let r = random()
+    print("random() = ")
+    println(r)
+
+    let ri = random_int(100)
+    print("random_int(100) = ")
+    println(ri)
+
+    let w = tensor(4)
+    print("tensor(4) = ")
+    w.show()
+    println("Done!")

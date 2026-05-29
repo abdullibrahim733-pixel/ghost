@@ -1,0 +1,29 @@
+# Ghost v0.1
+
+pull hardware.pins
+pull hardware.sdcard
+pull network.lora
+
+let LED_PIN = 2
+
+structure Telemetry
+    id = 0
+    changeable latitude = -3.3724
+    changeable longitude = 36.6831
+
+async task broadcast_telemetry(state_ref)
+    loop
+        wait network.lora.ready()
+        let packet = network.lora.pack(state_ref)
+        wait network.lora.transmit(packet)
+
+async task main()
+    let led = Pin<GPIO2, Output>::new()
+    let state = Telemetry()
+    run broadcast_telemetry(state)
+
+    loop
+        led.set_high()
+        wait time.sleep_ms(500)
+        led.set_low()
+        wait time.sleep_ms(500)
