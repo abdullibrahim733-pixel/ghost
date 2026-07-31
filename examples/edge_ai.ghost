@@ -1,0 +1,40 @@
+# Ghost v0.1 — Edge AI Sensor Learning Demo
+# Demonstrates: tensor, reward, punish, mutate_lifecycle, HAL GPIO
+# Run: ghc run examples/edge_ai.ghost
+# Build: ghc build examples/edge_ai.ghost --target stm32f411
+
+async task main()
+    let weights = tensor(3)
+    changeable epoch = 0
+
+    println("Edge AI Sensor Learning Demo")
+    print("Initial weights: ")
+    weights.show()
+
+    loop
+        if epoch >= 5
+            break
+
+        let sensor = random_int(100)
+        print("sensor=")
+        print(sensor)
+        print(" epoch=")
+        print(epoch)
+        print(" ")
+
+        if sensor > 50
+            gpio_write(5, 1)
+            reward weights by 0.1
+            println("HIGH → reward")
+        else
+            gpio_write(5, 0)
+            punish weights by 0.05
+            println("LOW → punish")
+
+        mutate_lifecycle weights by 0.02
+        epoch = epoch + 1
+        wait 200
+
+    print("Final weights: ")
+    weights.show()
+    println("Learning complete!")

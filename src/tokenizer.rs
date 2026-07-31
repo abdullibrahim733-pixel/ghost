@@ -10,7 +10,12 @@ pub struct Span {
 
 impl Span {
     pub fn new(start: usize, end: usize, line: usize, col: usize) -> Self {
-        Span { start, end, line, col }
+        Span {
+            start,
+            end,
+            line,
+            col,
+        }
     }
 }
 
@@ -40,7 +45,16 @@ pub enum TokenKind {
     Continue,
     Return,
     MutateLifecycle,
-    
+
+    // Borrow / move related
+    Mut,
+    Move,
+    // Memory regions
+    Arena,
+    Heap,
+    // Pattern matching
+    Match,
+
     // Identifiers & literals
     Ident(String),
     IntLit(i64),
@@ -54,6 +68,7 @@ pub enum TokenKind {
     ColonColon,
     Equals,
     Arrow,
+    FatArrow,
     Plus,
     Minus,
     Star,
@@ -122,6 +137,11 @@ impl fmt::Display for TokenKind {
             TokenKind::Continue => write!(f, "continue"),
             TokenKind::Return => write!(f, "return"),
             TokenKind::MutateLifecycle => write!(f, "mutate_lifecycle"),
+            TokenKind::Mut => write!(f, "mut"),
+            TokenKind::Move => write!(f, "move"),
+            TokenKind::Arena => write!(f, "arena"),
+            TokenKind::Heap => write!(f, "heap"),
+            TokenKind::Match => write!(f, "match"),
             TokenKind::Ident(s) => write!(f, "ident({})", s),
             TokenKind::IntLit(n) => write!(f, "int({})", n),
             TokenKind::FloatLit(n) => write!(f, "float({})", n),
@@ -132,6 +152,7 @@ impl fmt::Display for TokenKind {
             TokenKind::ColonColon => write!(f, "::"),
             TokenKind::Equals => write!(f, "="),
             TokenKind::Arrow => write!(f, "->"),
+            TokenKind::FatArrow => write!(f, "=>"),
             TokenKind::Plus => write!(f, "+"),
             TokenKind::Minus => write!(f, "-"),
             TokenKind::Star => write!(f, "*"),
@@ -227,11 +248,22 @@ impl<'a> Tokenizer<'a> {
         let mut indent = 0;
         loop {
             match self.peek_byte() {
-                Some(b' ') => { indent += 1; self.advance(); }
-                Some(b'\t') => { indent += 4; self.advance(); }
-                Some(b'\r') => { self.advance(); }
+                Some(b' ') => {
+                    indent += 1;
+                    self.advance();
+                }
+                Some(b'\t') => {
+                    indent += 4;
+                    self.advance();
+                }
+                Some(b'\r') => {
+                    self.advance();
+                }
                 Some(b'\n') | None => return None, // blank line
-                Some(b'#') => { self.skip_comment(); return None; } // comment line
+                Some(b'#') => {
+                    self.skip_comment();
+                    return None;
+                } // comment line
                 _ => return Some(indent),
             }
         }
@@ -241,8 +273,12 @@ impl<'a> Tokenizer<'a> {
     fn read_token(&mut self) -> Option<Token> {
         loop {
             match self.peek_byte() {
-                Some(b' ') | Some(b'\t') | Some(b'\r') => { self.advance(); }
-                Some(b'#') => { self.skip_comment(); }
+                Some(b' ') | Some(b'\t') | Some(b'\r') => {
+                    self.advance();
+                }
+                Some(b'#') => {
+                    self.skip_comment();
+                }
                 _ => break,
             }
         }
@@ -256,10 +292,12 @@ impl<'a> Tokenizer<'a> {
         let ch = self.advance()?;
 
         macro_rules! tok {
-            ($kind:expr) => { Some(Token {
-                kind: $kind,
-                span: Span::new(start, self.pos, self.line, start_col),
-            })};
+            ($kind:expr) => {
+                Some(Token {
+                    kind: $kind,
+                    span: Span::new(start, self.pos, self.line, start_col),
+                })
+            };
         }
 
         match ch {
@@ -267,45 +305,84 @@ impl<'a> Tokenizer<'a> {
             b'.' => tok!(TokenKind::Dot),
             b',' => tok!(TokenKind::Comma),
             b':' => {
-                if self.peek_is(b':') { self.advance(); tok!(TokenKind::ColonColon) }
-                else { tok!(TokenKind::Colon) }
-            },
+                if self.peek_is(b':') {
+                    self.advance();
+                    tok!(TokenKind::ColonColon)
+                } else {
+                    tok!(TokenKind::Colon)
+                }
+            }
             b'=' => {
-                if self.peek_is(b'=') { self.advance(); tok!(TokenKind::EqEq) }
-                else { tok!(TokenKind::Equals) }
+                if self.peek_is(b'=') {
+                    self.advance();
+                    tok!(TokenKind::EqEq)
+                } else if self.peek_is(b'>') {
+                    self.advance();
+                    tok!(TokenKind::FatArrow)
+                } else {
+                    tok!(TokenKind::Equals)
+                }
             }
             b'+' => tok!(TokenKind::Plus),
             b'-' => {
-                if self.peek_is(b'>') { self.advance(); tok!(TokenKind::Arrow) }
-                else { tok!(TokenKind::Minus) }
+                if self.peek_is(b'>') {
+                    self.advance();
+                    tok!(TokenKind::Arrow)
+                } else {
+                    tok!(TokenKind::Minus)
+                }
             }
             b'*' => tok!(TokenKind::Star),
             b'/' => {
-                if self.peek_is(b'/') { self.skip_comment(); self.read_token() }
-                else { tok!(TokenKind::Slash) }
+                if self.peek_is(b'/') {
+                    self.skip_comment();
+                    self.read_token()
+                } else {
+                    tok!(TokenKind::Slash)
+                }
             }
             b'%' => tok!(TokenKind::Percent),
             b'&' => {
-                if self.peek_is(b'&') { self.advance(); tok!(TokenKind::AndAnd) }
-                else { tok!(TokenKind::Ampersand) }
+                if self.peek_is(b'&') {
+                    self.advance();
+                    tok!(TokenKind::AndAnd)
+                } else {
+                    tok!(TokenKind::Ampersand)
+                }
             }
             b'|' => {
-                if self.peek_is(b'|') { self.advance(); tok!(TokenKind::OrOr) }
-                else { tok!(TokenKind::Pipe) }
+                if self.peek_is(b'|') {
+                    self.advance();
+                    tok!(TokenKind::OrOr)
+                } else {
+                    tok!(TokenKind::Pipe)
+                }
             }
             b'^' => tok!(TokenKind::Caret),
             b'~' => tok!(TokenKind::Tilde),
             b'!' => {
-                if self.peek_is(b'=') { self.advance(); tok!(TokenKind::BangEq) }
-                else { tok!(TokenKind::Bang) }
+                if self.peek_is(b'=') {
+                    self.advance();
+                    tok!(TokenKind::BangEq)
+                } else {
+                    tok!(TokenKind::Bang)
+                }
             }
             b'>' => {
-                if self.peek_is(b'=') { self.advance(); tok!(TokenKind::GreaterEq) }
-                else { tok!(TokenKind::Greater) }
+                if self.peek_is(b'=') {
+                    self.advance();
+                    tok!(TokenKind::GreaterEq)
+                } else {
+                    tok!(TokenKind::Greater)
+                }
             }
             b'<' => {
-                if self.peek_is(b'=') { self.advance(); tok!(TokenKind::LessEq) }
-                else { tok!(TokenKind::Less) }
+                if self.peek_is(b'=') {
+                    self.advance();
+                    tok!(TokenKind::LessEq)
+                } else {
+                    tok!(TokenKind::Less)
+                }
             }
             b'(' => tok!(TokenKind::LParen),
             b')' => tok!(TokenKind::RParen),
@@ -313,11 +390,20 @@ impl<'a> Tokenizer<'a> {
             b'}' => tok!(TokenKind::RBrace),
             b'[' => tok!(TokenKind::LBracket),
             b']' => tok!(TokenKind::RBracket),
-            b'#' => { self.skip_comment(); self.read_token() }
+            b'#' => {
+                self.skip_comment();
+                self.read_token()
+            }
             b'"' | b'\'' => self.read_string(start, start_col, ch),
             b if b.is_ascii_digit() => self.read_number(start, start_col, b),
-            b if b.is_ascii_alphabetic() || b == b'_' => self.read_ident_or_keyword(start, start_col, b),
-            _ => Some(self.error_token(start, &format!("unexpected character '{}'", ch as char), start_col)),
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                self.read_ident_or_keyword(start, start_col, b)
+            }
+            _ => Some(self.error_token(
+                start,
+                &format!("unexpected character '{}'", ch as char),
+                start_col,
+            )),
         }
     }
 
@@ -329,20 +415,20 @@ impl<'a> Tokenizer<'a> {
         let mut s = String::new();
         loop {
             match self.advance() {
-                None | Some(b'\n') => return Some(self.error_token(start, "unterminated string literal", start_col)),
-                Some(b'\\') => {
-                    match self.advance() {
-                        Some(b'n') => s.push('\n'),
-                        Some(b't') => s.push('\t'),
-                        Some(b'r') => s.push('\r'),
-                        Some(b'0') => s.push('\0'),
-                        Some(b'\\') => s.push('\\'),
-                        Some(b'"') => s.push('"'),
-                        Some(b'\'') => s.push('\''),
-                        Some(c) => s.push(c as char),
-                        None => return Some(self.error_token(start, "unterminated string", start_col)),
-                    }
+                None | Some(b'\n') => {
+                    return Some(self.error_token(start, "unterminated string literal", start_col))
                 }
+                Some(b'\\') => match self.advance() {
+                    Some(b'n') => s.push('\n'),
+                    Some(b't') => s.push('\t'),
+                    Some(b'r') => s.push('\r'),
+                    Some(b'0') => s.push('\0'),
+                    Some(b'\\') => s.push('\\'),
+                    Some(b'"') => s.push('"'),
+                    Some(b'\'') => s.push('\''),
+                    Some(c) => s.push(c as char),
+                    None => return Some(self.error_token(start, "unterminated string", start_col)),
+                },
                 Some(c) if c == quote => break,
                 Some(c) => s.push(c as char),
             }
@@ -366,7 +452,9 @@ impl<'a> Tokenizer<'a> {
                     {
                         is_float = true;
                         num_str.push(self.advance().unwrap() as char);
-                    } else { break; }
+                    } else {
+                        break;
+                    }
                 }
                 Some(b'e') | Some(b'E') => {
                     is_float = true;
@@ -375,28 +463,47 @@ impl<'a> Tokenizer<'a> {
                         num_str.push(self.advance().unwrap() as char);
                     }
                 }
-                Some(b'_') => { self.advance(); }
+                Some(b'_') => {
+                    self.advance();
+                }
                 _ => break,
             }
         }
         if is_float {
-            num_str.parse::<f64>().ok()
-                .map(|n| Token { kind: TokenKind::FloatLit(n), span: Span::new(start, self.pos, self.line, start_col) })
+            num_str
+                .parse::<f64>()
+                .ok()
+                .map(|n| Token {
+                    kind: TokenKind::FloatLit(n),
+                    span: Span::new(start, self.pos, self.line, start_col),
+                })
                 .or_else(|| Some(self.error_token(start, "invalid float literal", start_col)))
         } else {
-            num_str.parse::<i64>().ok()
-                .map(|n| Token { kind: TokenKind::IntLit(n), span: Span::new(start, self.pos, self.line, start_col) })
+            num_str
+                .parse::<i64>()
+                .ok()
+                .map(|n| Token {
+                    kind: TokenKind::IntLit(n),
+                    span: Span::new(start, self.pos, self.line, start_col),
+                })
                 .or_else(|| Some(self.error_token(start, "invalid integer literal", start_col)))
         }
     }
 
-    fn read_ident_or_keyword(&mut self, start: usize, start_col: usize, first: u8) -> Option<Token> {
+    fn read_ident_or_keyword(
+        &mut self,
+        start: usize,
+        start_col: usize,
+        first: u8,
+    ) -> Option<Token> {
         let mut ident = String::new();
         ident.push(first as char);
         while let Some(next) = self.peek_byte() {
             if next.is_ascii_alphanumeric() || next == b'_' {
                 ident.push(self.advance().unwrap() as char);
-            } else { break; }
+            } else {
+                break;
+            }
         }
         let kind = match ident.as_str() {
             "pull" => TokenKind::Pull,
@@ -422,9 +529,17 @@ impl<'a> Tokenizer<'a> {
             "continue" => TokenKind::Continue,
             "return" => TokenKind::Return,
             "mutate_lifecycle" => TokenKind::MutateLifecycle,
+            "mut" => TokenKind::Mut,
+            "move" => TokenKind::Move,
+            "arena" => TokenKind::Arena,
+            "heap" => TokenKind::Heap,
+            "match" => TokenKind::Match,
             _ => TokenKind::Ident(ident),
         };
-        Some(Token { kind, span: Span::new(start, self.pos, self.line, start_col) })
+        Some(Token {
+            kind,
+            span: Span::new(start, self.pos, self.line, start_col),
+        })
     }
 }
 
@@ -494,8 +609,14 @@ pub fn tokenize(source: &str) -> Vec<Token> {
     let mut tokens: Vec<Token> = tokenizer.collect();
 
     // Calculate final indentation depth for DEDENTs
-    let indent_count = tokens.iter().filter(|t| t.kind == TokenKind::Indent).count();
-    let dedent_count = tokens.iter().filter(|t| t.kind == TokenKind::Dedent).count();
+    let indent_count = tokens
+        .iter()
+        .filter(|t| t.kind == TokenKind::Indent)
+        .count();
+    let dedent_count = tokens
+        .iter()
+        .filter(|t| t.kind == TokenKind::Dedent)
+        .count();
     let open_inds = indent_count.saturating_sub(dedent_count);
 
     for _ in 0..open_inds {
@@ -514,7 +635,10 @@ pub fn tokenize(source: &str) -> Vec<Token> {
             span: Span::new(last.span.end, last.span.end, last.span.line, last.span.col),
         });
     } else {
-        tokens.push(Token { kind: TokenKind::Eof, span: Span::new(0, 0, 1, 1) });
+        tokens.push(Token {
+            kind: TokenKind::Eof,
+            span: Span::new(0, 0, 1, 1),
+        });
     }
 
     tokens

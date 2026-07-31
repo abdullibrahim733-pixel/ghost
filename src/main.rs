@@ -5,7 +5,11 @@ use std::process;
 use clap::{Parser as ClapParser, Subcommand};
 
 #[derive(ClapParser)]
-#[command(name = "ghc", version = "0.1.0", about = "Ghost embedded edge AI language compiler")]
+#[command(
+    name = "ghc",
+    version = "0.1.0",
+    about = "Ghost embedded edge AI language compiler"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -97,7 +101,14 @@ fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Build { input, target, opt, output, emit_llvm, emit_c } => {
+        Command::Build {
+            input,
+            target,
+            opt,
+            output,
+            emit_llvm,
+            emit_c,
+        } => {
             let source = match fs::read_to_string(&input) {
                 Ok(s) => s,
                 Err(e) => {
@@ -115,7 +126,8 @@ fn main() {
                             p
                         });
                         fs::write(&out_path, &result.llvm_ir).unwrap();
-                        println!("✓ emitted LLVM IR to {} ({}, {} bytes)",
+                        println!(
+                            "✓ emitted LLVM IR to {} ({}, {} bytes)",
                             out_path.display(),
                             result.target,
                             out_path.metadata().map(|m| m.len()).unwrap_or(0),
@@ -137,7 +149,8 @@ fn main() {
                             p
                         });
                         fs::write(&out_path, &result.c_code).unwrap();
-                        println!("✓ emitted C to {} ({} bytes)",
+                        println!(
+                            "✓ emitted C to {} ({} bytes)",
                             out_path.display(),
                             out_path.metadata().map(|m| m.len()).unwrap_or(0),
                         );
@@ -153,9 +166,14 @@ fn main() {
                 match ghc::compile_full(&source, "main", &target) {
                     Ok(result) => {
                         let name = input.file_stem().unwrap_or_default().to_string_lossy();
-                        let out_dir = output.clone()
+                        let out_dir = output
+                            .clone()
                             .and_then(|p| {
-                                if p.is_dir() { Some(p) } else { p.parent().map(|x| x.to_path_buf()) }
+                                if p.is_dir() {
+                                    Some(p)
+                                } else {
+                                    p.parent().map(|x| x.to_path_buf())
+                                }
                             })
                             .unwrap_or_else(|| {
                                 let mut p = input.clone();
@@ -166,18 +184,35 @@ fn main() {
 
                         let out_path = output.filter(|p| !p.is_dir());
 
-                        match ghc::compile_to_binary(&result.ir_module, &target, &name, &out_dir, opt) {
+                        match ghc::compile_to_binary(
+                            &result.ir_module,
+                            &target,
+                            &name,
+                            &out_dir,
+                            opt,
+                        ) {
                             Ok(cr) => {
-                                let bin_size = fs::metadata(&cr.bin_path).map(|m| m.len()).unwrap_or(0);
-                                let elf_size = fs::metadata(&cr.elf_path).map(|m| m.len()).unwrap_or(0);
+                                let bin_size =
+                                    fs::metadata(&cr.bin_path).map(|m| m.len()).unwrap_or(0);
+                                let elf_size =
+                                    fs::metadata(&cr.elf_path).map(|m| m.len()).unwrap_or(0);
 
                                 if let Some(out) = out_path {
                                     fs::copy(&cr.bin_path, &out).unwrap();
-                                    println!("✓ built {} ({}, {} bytes)",
-                                        out.display(), result.target, bin_size);
+                                    println!(
+                                        "✓ built {} ({}, {} bytes)",
+                                        out.display(),
+                                        result.target,
+                                        bin_size
+                                    );
                                 } else {
-                                    println!("✓ built {} ({}, {} bytes, ELF: {} bytes)",
-                                        cr.bin_path.display(), result.target, bin_size, elf_size);
+                                    println!(
+                                        "✓ built {} ({}, {} bytes, ELF: {} bytes)",
+                                        cr.bin_path.display(),
+                                        result.target,
+                                        bin_size,
+                                        elf_size
+                                    );
                                 }
                             }
                             Err(errors) => {
@@ -211,7 +246,11 @@ fn main() {
             .unwrap();
             println!("✓ created project '{}'", name);
         }
-        Command::Flash { input, target, port } => {
+        Command::Flash {
+            input,
+            target,
+            port,
+        } => {
             if !input.exists() {
                 eprintln!("error: binary '{}' not found", input.display());
                 process::exit(1);
@@ -219,13 +258,20 @@ fn main() {
             match target.as_str() {
                 "stm32f411" | "stm32f4" => {
                     let cfg = port.as_deref().unwrap_or("/dev/ttyACM0");
-                    println!("flashing {} to STM32F411 via OpenOCD (port: {})", input.display(), cfg);
+                    println!(
+                        "flashing {} to STM32F411 via OpenOCD (port: {})",
+                        input.display(),
+                        cfg
+                    );
 
                     let mut cmd = process::Command::new("openocd");
                     cmd.args([
-                        "-f", "interface/stlink.cfg",
-                        "-f", "target/stm32f4x.cfg",
-                        "-c", &format!("program {} verify reset exit", input.display()),
+                        "-f",
+                        "interface/stlink.cfg",
+                        "-f",
+                        "target/stm32f4x.cfg",
+                        "-c",
+                        &format!("program {} verify reset exit", input.display()),
                     ]);
 
                     match cmd.output() {
@@ -233,8 +279,10 @@ fn main() {
                             if out.status.success() {
                                 println!("✓ flash complete");
                             } else {
-                                eprintln!("openocd failed:\n{}",
-                                    String::from_utf8_lossy(&out.stderr));
+                                eprintln!(
+                                    "openocd failed:\n{}",
+                                    String::from_utf8_lossy(&out.stderr)
+                                );
                                 process::exit(1);
                             }
                         }
@@ -243,21 +291,19 @@ fn main() {
                             eprintln!();
                             eprintln!("  install:  sudo pacman -S openocd");
                             eprintln!("  or flash manually:");
-                            eprintln!("    openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \\");
+                            eprintln!(
+                                "    openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \\"
+                            );
                             eprintln!("      -c \"program {} verify reset exit\"", input.display());
                             process::exit(1);
                         }
                     }
                 }
-                "esp32s3" | "esp32" => {
+                "esp32s3" => {
                     println!("flashing {} to ESP32-S3 via esptool", input.display());
 
                     let mut cmd = process::Command::new("esptool.py");
-                    cmd.args([
-                        "--chip", "esp32s3",
-                        "write_flash",
-                        "-z", "0x0",
-                    ]);
+                    cmd.args(["--chip", "esp32s3", "write_flash", "-z", "0x0"]);
                     cmd.arg(&input);
 
                     match cmd.output() {
@@ -265,8 +311,10 @@ fn main() {
                             if out.status.success() {
                                 println!("✓ flash complete");
                             } else {
-                                eprintln!("esptool failed:\n{}",
-                                    String::from_utf8_lossy(&out.stderr));
+                                eprintln!(
+                                    "esptool failed:\n{}",
+                                    String::from_utf8_lossy(&out.stderr)
+                                );
                                 process::exit(1);
                             }
                         }
@@ -275,7 +323,74 @@ fn main() {
                             eprintln!();
                             eprintln!("  install:  pip install esptool");
                             eprintln!("  or flash manually:");
-                            eprintln!("    esptool.py --chip esp32s3 write_flash -z 0x0 {}", input.display());
+                            eprintln!(
+                                "    esptool.py --chip esp32s3 write_flash -z 0x0 {}",
+                                input.display()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
+                "esp32" => {
+                    println!("flashing {} to ESP32 via esptool", input.display());
+
+                    let mut cmd = process::Command::new("esptool.py");
+                    cmd.args(["--chip", "esp32", "write_flash", "-z", "0x0"]);
+                    cmd.arg(&input);
+
+                    match cmd.output() {
+                        Ok(out) => {
+                            if out.status.success() {
+                                println!("✓ flash complete");
+                            } else {
+                                eprintln!(
+                                    "esptool failed:\n{}",
+                                    String::from_utf8_lossy(&out.stderr)
+                                );
+                                process::exit(1);
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("failed to run esptool.py: {} (is it installed?)", e);
+                            eprintln!();
+                            eprintln!("  install:  pip install esptool");
+                            eprintln!("  or flash manually:");
+                            eprintln!(
+                                "    esptool.py --chip esp32 write_flash -z 0x0 {}",
+                                input.display()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
+                "esp32c3" | "esp32c6" => {
+                    println!("flashing {} to ESP32-C3 via esptool", input.display());
+
+                    let mut cmd = process::Command::new("esptool.py");
+                    cmd.args(["--chip", "esp32c3", "write_flash", "-z", "0x0"]);
+                    cmd.arg(&input);
+
+                    match cmd.output() {
+                        Ok(out) => {
+                            if out.status.success() {
+                                println!("✓ flash complete");
+                            } else {
+                                eprintln!(
+                                    "esptool failed:\n{}",
+                                    String::from_utf8_lossy(&out.stderr)
+                                );
+                                process::exit(1);
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("failed to run esptool.py: {} (is it installed?)", e);
+                            eprintln!();
+                            eprintln!("  install:  pip install esptool");
+                            eprintln!("  or flash manually:");
+                            eprintln!(
+                                "    esptool.py --chip esp32c3 write_flash -z 0x0 {}",
+                                input.display()
+                            );
                             process::exit(1);
                         }
                     }
@@ -376,7 +491,11 @@ fn main() {
                 }
             }
         }
-        Command::Run { input, entry, verbose } => {
+        Command::Run {
+            input,
+            entry,
+            verbose,
+        } => {
             let source = match fs::read_to_string(&input) {
                 Ok(s) => s,
                 Err(e) => {

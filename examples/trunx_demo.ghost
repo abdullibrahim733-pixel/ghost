@@ -1,0 +1,37 @@
+# Trunx — Ghost Language Demo for ESP32-S3
+# Maps to C FFI functions in runtime/esp32s3/ghost_rt.c
+
+let LED_BUILTIN = 21
+let TFT_MOSI = 11
+let TFT_SCK = 12
+let TFT_MISO = 13
+let TFT_CS = 10
+let TFT_DC = 9
+let TFT_RST = 8
+let UART_TX = 43
+let UART_RX = 44
+let BLUE = 31
+
+async task main()
+    uart_init_pins(UART_TX, UART_RX)
+    uart_puts("Trunx v0.1 - Ghost OS\n")
+
+    ghost_gpio_mode(LED_BUILTIN, 1)
+
+    changeable count = 0
+    loop
+        ghost_gpio_set(LED_BUILTIN, 1)
+        ghost_wait_ms(200)
+        ghost_gpio_set(LED_BUILTIN, 0)
+        ghost_wait_ms(200)
+        count = count + 1
+
+        if count == 3
+            uart_puts("Init ST7789...\n")
+            st7789_init(TFT_MOSI, TFT_MISO, TFT_SCK, TFT_CS, TFT_DC, TFT_RST)
+            st7789_fill(BLUE)
+            uart_puts("Display OK!\n")
+            break
+
+    loop
+        ghost_wait_ms(1000)

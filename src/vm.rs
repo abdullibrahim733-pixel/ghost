@@ -1,7 +1,8 @@
+use crate::ast::Pattern;
+use crate::ir::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use crate::ir::*;
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 
@@ -29,7 +30,13 @@ impl Value {
         match self {
             Value::Int(n) => *n as f64,
             Value::Float(f) => *f,
-            Value::Bool(b) => if *b { 1.0 } else { 0.0 },
+            Value::Bool(b) => {
+                if *b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             _ => 0.0,
         }
     }
@@ -38,7 +45,13 @@ impl Value {
         match self {
             Value::Int(n) => *n,
             Value::Float(f) => *f as i64,
-            Value::Bool(b) => if *b { 1 } else { 0 },
+            Value::Bool(b) => {
+                if *b {
+                    1
+                } else {
+                    0
+                }
+            }
             _ => 0,
         }
     }
@@ -54,7 +67,10 @@ impl Value {
                 format!("tensor<f32, [{:?}]> = [{}]", shape, d.join(", "))
             }
             Value::Struct(fields) => {
-                let f: Vec<String> = fields.iter().map(|(k, v)| format!("{}: {}", k, v.to_display())).collect();
+                let f: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", k, v.to_display()))
+                    .collect();
                 format!("{{ {} }}", f.join(", "))
             }
             Value::Void => "void".to_string(),
@@ -101,12 +117,107 @@ impl Vm {
             std::io::stdin().read_line(&mut s).ok();
             Value::String(s.trim().to_string())
         });
-        builtins.insert("random".to_string(), |_args| {
-            Value::Float(rand())
-        });
+        builtins.insert("random".to_string(), |_args| Value::Float(rand()));
         builtins.insert("random_int".to_string(), |args| {
             let max = args.first().map(|a| a.as_int()).unwrap_or(100);
             Value::Int((rand() * max as f64) as i64)
+        });
+        builtins.insert("millis".to_string(), |_args| Value::Int(0));
+        builtins.insert("gpio_mode".to_string(), |args| {
+            let _pin = args.first().map(|a| a.as_int()).unwrap_or(0);
+            let _mode = args.get(1).map(|a| a.as_int()).unwrap_or(0);
+            Value::Int(0)
+        });
+        builtins.insert("gpio_write".to_string(), |args| {
+            let _pin = args.first().map(|a| a.as_int()).unwrap_or(0);
+            let val = args.get(1).map(|a| a.as_int()).unwrap_or(0);
+            if verbose() {
+                eprintln!("  ; gpio_write(pin={}, val={})", _pin, val);
+            }
+            Value::Int(0)
+        });
+        builtins.insert("gpio_read".to_string(), |args| {
+            let _pin = args.first().map(|a| a.as_int()).unwrap_or(0);
+            if verbose() {
+                eprintln!("  ; gpio_read(pin={})", _pin);
+            }
+            Value::Int(0)
+        });
+        builtins.insert("i2c_init".to_string(), |args| {
+            let _sda = args.first().map(|a| a.as_int()).unwrap_or(0);
+            let _scl = args.get(1).map(|a| a.as_int()).unwrap_or(0);
+            let _speed = args.get(2).map(|a| a.as_int()).unwrap_or(100000);
+            if verbose() {
+                eprintln!("  ; i2c_init(sda={}, scl={}, speed={})", _sda, _scl, _speed);
+            }
+            Value::Int(0)
+        });
+        builtins.insert("i2c_write".to_string(), |args| {
+            let _addr = args.first().map(|a| a.as_int()).unwrap_or(0);
+            let _data = args.get(1).map(|a| a.as_int()).unwrap_or(0);
+            let _len = args.get(2).map(|a| a.as_int()).unwrap_or(1);
+            if verbose() {
+                eprintln!(
+                    "  ; i2c_write(addr=0x{:x}, data={}, len={})",
+                    _addr, _data, _len
+                );
+            }
+            Value::Int(0)
+        });
+        builtins.insert("i2c_read".to_string(), |args| {
+            let _addr = args.first().map(|a| a.as_int()).unwrap_or(0);
+            let _reg = args.get(1).map(|a| a.as_int()).unwrap_or(0);
+            let _len = args.get(2).map(|a| a.as_int()).unwrap_or(1);
+            if verbose() {
+                eprintln!(
+                    "  ; i2c_read(addr=0x{:x}, reg={}, len={})",
+                    _addr, _reg, _len
+                );
+            }
+            Value::Int(0)
+        });
+        builtins.insert("spi_init".to_string(), |args| {
+            let _sck = args.first().map(|a| a.as_int()).unwrap_or(0);
+            let _mosi = args.get(1).map(|a| a.as_int()).unwrap_or(0);
+            let _miso = args.get(2).map(|a| a.as_int()).unwrap_or(0);
+            let _cs = args.get(3).map(|a| a.as_int()).unwrap_or(0);
+            let _speed = args.get(4).map(|a| a.as_int()).unwrap_or(1000000);
+            if verbose() {
+                eprintln!(
+                    "  ; spi_init(sck={}, mosi={}, miso={}, cs={}, speed={})",
+                    _sck, _mosi, _miso, _cs, _speed
+                );
+            }
+            Value::Int(0)
+        });
+        builtins.insert("spi_transfer".to_string(), |args| {
+            let _data = args.first().map(|a| a.as_int()).unwrap_or(0);
+            if verbose() {
+                eprintln!("  ; spi_transfer(data=0x{:x})", _data);
+            }
+            Value::Int(0)
+        });
+        builtins.insert("uart_init".to_string(), |args| {
+            let _tx = args.first().map(|a| a.as_int()).unwrap_or(0);
+            let _rx = args.get(1).map(|a| a.as_int()).unwrap_or(0);
+            let _baud = args.get(2).map(|a| a.as_int()).unwrap_or(115200);
+            if verbose() {
+                eprintln!("  ; uart_init(tx={}, rx={}, baud={})", _tx, _rx, _baud);
+            }
+            Value::Int(0)
+        });
+        builtins.insert("uart_write".to_string(), |args| {
+            let _data = args.first().map(|a| a.as_int()).unwrap_or(0);
+            if verbose() {
+                eprintln!("  ; uart_write(0x{:x})", _data);
+            }
+            Value::Int(0)
+        });
+        builtins.insert("uart_read".to_string(), |_args| {
+            if verbose() {
+                eprintln!("  ; uart_read() -> -1 (no data)");
+            }
+            Value::Int(-1)
         });
         builtins.insert("tensor".to_string(), |args| {
             let shape: Vec<usize> = args.iter().map(|a| a.as_int() as usize).collect();
@@ -129,7 +240,9 @@ impl Vm {
             self.struct_types.insert(st.name.clone(), st.clone());
         }
         for g in &module.globals {
-            let init_val = g.init.as_ref()
+            let init_val = g
+                .init
+                .as_ref()
                 .map(|e| self.eval_ir_expr(e, &HashMap::new()))
                 .unwrap_or(Value::Void);
             self.globals.insert(g.name.clone(), init_val);
@@ -215,8 +328,9 @@ impl Vm {
 
     fn execute_stmt(&mut self, stmt: &IrStmt) -> ControlFlow {
         match stmt {
-            IrStmt::VarDecl(name, _typ, init, _mutable, _plastic) => {
-                let val = init.as_ref()
+            IrStmt::VarDecl(name, _typ, init, _mutable, _plastic, _region) => {
+                let val = init
+                    .as_ref()
                     .map(|e| self.eval_ir_expr(e, &self.current_locals()))
                     .unwrap_or(Value::Void);
                 self.set_local(name, val);
@@ -259,12 +373,8 @@ impl Vm {
                 let val = self.eval_ir_expr(expr, &self.current_locals());
                 ControlFlow::Return(Some(val))
             }
-            IrStmt::Return(None) => {
-                ControlFlow::Return(None)
-            }
-            IrStmt::Block(stmts) => {
-                self.execute_stmts(stmts)
-            }
+            IrStmt::Return(None) => ControlFlow::Return(None),
+            IrStmt::Block(stmts) => self.execute_stmts(stmts),
             IrStmt::Wait(duration, _) => {
                 let ms = if *duration > 0 { *duration } else { 100 };
                 std::thread::sleep(Duration::from_millis(ms));
@@ -275,7 +385,8 @@ impl Vm {
                 let act_val = self.eval_ir_expr(activation, &self.current_locals());
                 let amt_val = self.eval_ir_expr(amount, &self.current_locals());
                 self.plasticity_step += 1;
-                let new_val = self.apply_reward(&target_val, act_val.as_float(), amt_val.as_float());
+                let new_val =
+                    self.apply_reward(&target_val, act_val.as_float(), amt_val.as_float());
                 if let Some(nv) = new_val {
                     self.assign_to(target, nv);
                 }
@@ -286,7 +397,8 @@ impl Vm {
                 let act_val = self.eval_ir_expr(activation, &self.current_locals());
                 let amt_val = self.eval_ir_expr(amount, &self.current_locals());
                 self.plasticity_step += 1;
-                let new_val = self.apply_punish(&target_val, act_val.as_float(), amt_val.as_float());
+                let new_val =
+                    self.apply_punish(&target_val, act_val.as_float(), amt_val.as_float());
                 if let Some(nv) = new_val {
                     self.assign_to(target, nv);
                 }
@@ -303,7 +415,8 @@ impl Vm {
                 ControlFlow::Continue
             }
             IrStmt::Run(name, args) => {
-                let arg_vals: Vec<Value> = args.iter()
+                let arg_vals: Vec<Value> = args
+                    .iter()
                     .map(|a| self.eval_ir_expr(a, &self.current_locals()))
                     .collect();
                 if let Some(func) = self.functions.get(name).cloned() {
@@ -343,9 +456,8 @@ impl Vm {
                 eval_unary_op(op, &v)
             }
             IrExpr::Call(name, args, _) => {
-                let arg_vals: Vec<Value> = args.iter()
-                    .map(|a| self.eval_ir_expr(a, locals))
-                    .collect();
+                let arg_vals: Vec<Value> =
+                    args.iter().map(|a| self.eval_ir_expr(a, locals)).collect();
                 if let Some(builtin) = self.builtins.get(name) {
                     return builtin(&arg_vals);
                 }
@@ -358,17 +470,14 @@ impl Vm {
             }
             IrExpr::MethodCall(receiver, method, args, _) => {
                 let recv_val = self.eval_ir_expr(receiver, locals);
-                let arg_vals: Vec<Value> = args.iter()
-                    .map(|a| self.eval_ir_expr(a, locals))
-                    .collect();
+                let arg_vals: Vec<Value> =
+                    args.iter().map(|a| self.eval_ir_expr(a, locals)).collect();
                 self.eval_method(&recv_val, method, &arg_vals)
             }
             IrExpr::Field(recv, name, _) => {
                 let recv_val = self.eval_ir_expr(recv, locals);
                 match &recv_val {
-                    Value::Struct(fields) => {
-                        fields.get(name).cloned().unwrap_or(Value::Void)
-                    }
+                    Value::Struct(fields) => fields.get(name).cloned().unwrap_or(Value::Void),
                     _ => {
                         eprintln!("vm: field access on non-struct");
                         Value::Void
@@ -379,7 +488,8 @@ impl Vm {
                 let target_val = self.eval_ir_expr(target, locals);
                 match target_val {
                     Value::Tensor(data, shape) => {
-                        let idxs: Vec<usize> = indices.iter()
+                        let idxs: Vec<usize> = indices
+                            .iter()
                             .map(|i| self.eval_ir_expr(i, locals).as_int() as usize)
                             .collect();
                         let flat_idx = flatten_index(&idxs, &shape);
@@ -390,7 +500,8 @@ impl Vm {
                 }
             }
             IrExpr::TensorInit(vals, _typ) => {
-                let data: Vec<f64> = vals.iter()
+                let data: Vec<f64> = vals
+                    .iter()
                     .map(|v| self.eval_ir_expr(v, locals).as_float())
                     .collect();
                 let shape = vec![data.len()];
@@ -400,18 +511,48 @@ impl Vm {
                 let ptr_val = self.eval_ir_expr(ptr, locals);
                 ptr_val
             }
-            IrExpr::AddrOf(expr) => {
+            IrExpr::Borrow(expr, _) => {
+                // Borrow evaluates to the value of the borrowed expression
                 self.eval_ir_expr(expr, locals)
             }
-            IrExpr::Cast(expr, _typ) => {
+            IrExpr::Deref(expr) => {
+                // Deref evaluates to the value of the inner expression
                 self.eval_ir_expr(expr, locals)
             }
+            IrExpr::AddrOf(expr) => self.eval_ir_expr(expr, locals),
+            IrExpr::Cast(expr, _typ) => self.eval_ir_expr(expr, locals),
             IrExpr::StructInit(_name, fields, _) => {
                 let mut map = HashMap::new();
                 for (fname, fexpr) in fields {
                     map.insert(fname.clone(), self.eval_ir_expr(fexpr, locals));
                 }
                 Value::Struct(map)
+            }
+            IrExpr::Match(disc, arms) => {
+                let disc_val = self.eval_ir_expr(disc, locals);
+                let mut matched = false;
+                let mut result = Value::Void;
+                for arm in arms {
+                    let pat_match = match &arm.pattern {
+                        Pattern::Lit(val) => disc_val.as_int() == *val,
+                        Pattern::Wild => true,
+                        Pattern::Ident(_id) => {
+                            // Bind: we don't have a way to thread bindings through eval_ir_expr,
+                            // so just match and evaluate the body
+                            true
+                        }
+                        Pattern::Tuple(_) => false,
+                    };
+                    if pat_match {
+                        result = self.eval_ir_expr(&arm.body, locals);
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    eprintln!("vm: non-exhaustive match pattern");
+                }
+                result
             }
             IrExpr::SizeOf(_) => Value::Int(0),
         }
@@ -427,9 +568,7 @@ impl Vm {
                 "shape" => {
                     Value::Tensor(shape.iter().map(|s| *s as f64).collect(), vec![shape.len()])
                 }
-                "sum" => {
-                    Value::Float(data.iter().sum())
-                }
+                "sum" => Value::Float(data.iter().sum()),
                 "mean" => {
                     let s: f64 = data.iter().sum();
                     Value::Float(s / data.len() as f64)
@@ -475,7 +614,8 @@ impl Vm {
             IrExpr::Index(target, indices, _) => {
                 let target_val = self.eval_ir_expr(target, &self.current_locals());
                 if let Value::Tensor(mut data, shape) = target_val {
-                    let idxs: Vec<usize> = indices.iter()
+                    let idxs: Vec<usize> = indices
+                        .iter()
                         .map(|i| self.eval_ir_expr(i, &self.current_locals()).as_int() as usize)
                         .collect();
                     let flat_idx = flatten_index(&idxs, &shape);
@@ -489,7 +629,8 @@ impl Vm {
     }
 
     fn current_locals(&self) -> HashMap<String, Value> {
-        self.call_stack.last()
+        self.call_stack
+            .last()
             .map(|f| f.locals.clone())
             .unwrap_or_default()
     }
@@ -502,8 +643,14 @@ impl Vm {
                 let new_data: Vec<f64> = data.iter().map(|w| w + lr * amount).collect();
                 let before: f64 = data.iter().sum();
                 let after: f64 = new_data.iter().sum();
-                eprintln!("[plasticity step {}] reward → tensor{:?} weight sum: {:.6} → {:.6} (Δ{:.6})",
-                    step, shape, before, after, after - before);
+                eprintln!(
+                    "[plasticity step {}] reward → tensor{:?} weight sum: {:.6} → {:.6} (Δ{:.6})",
+                    step,
+                    shape,
+                    before,
+                    after,
+                    after - before
+                );
                 Some(Value::Tensor(new_data, shape.clone()))
             }
             _ => {
@@ -521,11 +668,17 @@ impl Vm {
                 let new_data: Vec<f64> = data.iter().map(|w| w - lr * amount).collect();
                 let before: f64 = data.iter().sum();
                 let after: f64 = new_data.iter().sum();
-                eprintln!("[plasticity step {}] punish → tensor{:?} weight sum: {:.6} → {:.6} (Δ{:.6})",
-                    step, shape, before, after, after - before);
+                eprintln!(
+                    "[plasticity step {}] punish → tensor{:?} weight sum: {:.6} → {:.6} (Δ{:.6})",
+                    step,
+                    shape,
+                    before,
+                    after,
+                    after - before
+                );
                 Some(Value::Tensor(new_data, shape.clone()))
             }
-            _ => None
+            _ => None,
         }
     }
 
@@ -535,14 +688,22 @@ impl Vm {
                 let step = self.plasticity_step;
                 let total = data.len();
                 let pruned = data.iter().filter(|w| w.abs() < threshold).count();
-                let new_data: Vec<f64> = data.iter().enumerate()
-                    .map(|(i, w)| { if w.abs() < threshold { (i as f64 * 0.01).fract() } else { *w } })
+                let new_data: Vec<f64> = data
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| {
+                        if w.abs() < threshold {
+                            (i as f64 * 0.01).fract()
+                        } else {
+                            *w
+                        }
+                    })
                     .collect();
                 eprintln!("[plasticity step {}] mutate lifecycle → tensor{:?} (threshold={}) pruned {}/{} weights, reinitialized",
                     step, shape, threshold, pruned, total);
                 Some(Value::Tensor(new_data, shape.clone()))
             }
-            _ => None
+            _ => None,
         }
     }
 }
@@ -558,20 +719,32 @@ fn eval_binary_op(op: &IrBinOp, left: &Value, right: &Value) -> Value {
     let both_int = matches!(left, Value::Int(_)) && matches!(right, Value::Int(_));
     match op {
         IrBinOp::Add => {
-            if both_int { Value::Int(left.as_int() + right.as_int()) }
-            else { Value::Float(left.as_float() + right.as_float()) }
+            if both_int {
+                Value::Int(left.as_int() + right.as_int())
+            } else {
+                Value::Float(left.as_float() + right.as_float())
+            }
         }
         IrBinOp::Sub => {
-            if both_int { Value::Int(left.as_int() - right.as_int()) }
-            else { Value::Float(left.as_float() - right.as_float()) }
+            if both_int {
+                Value::Int(left.as_int() - right.as_int())
+            } else {
+                Value::Float(left.as_float() - right.as_float())
+            }
         }
         IrBinOp::Mul => {
-            if both_int { Value::Int(left.as_int() * right.as_int()) }
-            else { Value::Float(left.as_float() * right.as_float()) }
+            if both_int {
+                Value::Int(left.as_int() * right.as_int())
+            } else {
+                Value::Float(left.as_float() * right.as_float())
+            }
         }
         IrBinOp::Div => {
-            if both_int { Value::Int(left.as_int() / right.as_int().max(1)) }
-            else { Value::Float(left.as_float() / right.as_float().max(0.0001)) }
+            if both_int {
+                Value::Int(left.as_int() / right.as_int().max(1))
+            } else {
+                Value::Float(left.as_float() / right.as_float().max(0.0001))
+            }
         }
         IrBinOp::Mod => Value::Int(left.as_int() % right.as_int()),
         IrBinOp::Eq => Value::Bool((left.as_float() - right.as_float()).abs() < 1e-9),

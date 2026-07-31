@@ -1,0 +1,13 @@
+# Ghost v0.1 — Blink using HAL GPIO built-ins
+# Embedded: ghc build examples/blink_hal.ghost --target stm32f411
+# Simulate: ghc run examples/blink_hal.ghost
+
+async task main()
+    gpio_mode(5, 1)
+    println("Blinking GPIO 5...")
+
+    loop
+        gpio_write(5, 1)
+        wait 500
+        gpio_write(5, 0)
+        wait 500

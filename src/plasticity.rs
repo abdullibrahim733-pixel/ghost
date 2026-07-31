@@ -2,15 +2,28 @@ use crate::ir::*;
 
 #[derive(Debug, Clone)]
 pub enum PlasticOp {
-    Reward { target: String, activation: String, amount: f64 },
-    Punish { target: String, activation: String, amount: f64 },
-    Mutate { target: String, threshold: f64 },
+    Reward {
+        target: String,
+        activation: String,
+        amount: f64,
+    },
+    Punish {
+        target: String,
+        activation: String,
+        amount: f64,
+    },
+    Mutate {
+        target: String,
+        threshold: f64,
+    },
 }
 
 pub struct PlasticityLowering;
 
 impl PlasticityLowering {
-    pub fn new() -> Self { PlasticityLowering }
+    pub fn new() -> Self {
+        PlasticityLowering
+    }
 
     /// Lower a plasticity statement into IR statements.
     /// Reward: weight += learning_rate * amount * activation
@@ -36,17 +49,18 @@ impl PlasticityLowering {
             IrType::F32,
         );
 
-        vec![
-            IrStmt::Assign(
-                IrExpr::Var(target_name.clone(), IrType::F32),
-                IrExpr::Binary(
-                    IrBinOp::Add,
-                    Box::new(IrExpr::Load(Box::new(IrExpr::Var(target_name, IrType::F32)))),
-                    Box::new(delta),
+        vec![IrStmt::Assign(
+            IrExpr::Var(target_name.clone(), IrType::F32),
+            IrExpr::Binary(
+                IrBinOp::Add,
+                Box::new(IrExpr::Load(Box::new(IrExpr::Var(
+                    target_name,
                     IrType::F32,
-                ),
+                )))),
+                Box::new(delta),
+                IrType::F32,
             ),
-        ]
+        )]
     }
 
     pub fn lower_punish(
@@ -69,35 +83,39 @@ impl PlasticityLowering {
             IrType::F32,
         );
 
-        vec![
-            IrStmt::Assign(
-                IrExpr::Var(target_name.clone(), IrType::F32),
-                IrExpr::Binary(
-                    IrBinOp::Sub,
-                    Box::new(IrExpr::Load(Box::new(IrExpr::Var(target_name, IrType::F32)))),
-                    Box::new(delta),
+        vec![IrStmt::Assign(
+            IrExpr::Var(target_name.clone(), IrType::F32),
+            IrExpr::Binary(
+                IrBinOp::Sub,
+                Box::new(IrExpr::Load(Box::new(IrExpr::Var(
+                    target_name,
                     IrType::F32,
-                ),
+                )))),
+                Box::new(delta),
+                IrType::F32,
             ),
-        ]
+        )]
     }
 
     pub fn lower_mutate(&self, target: &IrExpr, threshold: &IrExpr) -> Vec<IrStmt> {
         let target_name = self.expr_name(target);
         let val = IrExpr::Load(Box::new(IrExpr::Var(target_name.clone(), IrType::F32)));
         let abs_val = IrExpr::Unary(IrUnOp::Neg, Box::new(val.clone()), IrType::F32);
-        let cond = IrExpr::Binary(IrBinOp::Lt, Box::new(abs_val), Box::new(threshold.clone()), IrType::Bool);
+        let cond = IrExpr::Binary(
+            IrBinOp::Lt,
+            Box::new(abs_val),
+            Box::new(threshold.clone()),
+            IrType::Bool,
+        );
 
-        vec![
-            IrStmt::If(
-                cond,
-                vec![IrStmt::Assign(
-                    IrExpr::Var(target_name, IrType::F32),
-                    IrExpr::ConstFloat(0.0, IrType::F32),
-                )],
-                Vec::new(),
-            ),
-        ]
+        vec![IrStmt::If(
+            cond,
+            vec![IrStmt::Assign(
+                IrExpr::Var(target_name, IrType::F32),
+                IrExpr::ConstFloat(0.0, IrType::F32),
+            )],
+            Vec::new(),
+        )]
     }
 
     fn expr_name(&self, expr: &IrExpr) -> String {

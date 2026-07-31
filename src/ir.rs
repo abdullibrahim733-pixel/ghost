@@ -4,10 +4,18 @@ use crate::ast::MemoryRegion;
 pub enum IrType {
     Void,
     Bool,
-    I8, I16, I32, I64,
-    U8, U16, U32, U64,
-    F32, F64,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
     Pointer(Box<IrType>),
+    MutPointer(Box<IrType>),
     Array(Box<IrType>, usize),
     Str,
     Struct(String),
@@ -25,7 +33,7 @@ impl IrType {
             IrType::I16 | IrType::U16 => 2,
             IrType::I32 | IrType::U32 | IrType::F32 => 4,
             IrType::I64 | IrType::U64 | IrType::F64 => 8,
-            IrType::Pointer(_) => 4,
+            IrType::Pointer(_) | IrType::MutPointer(_) => 4,
             IrType::Array(elem, n) => elem.size_of() * n,
             IrType::Tensor(elem, dims) => elem.size_of() * dims.iter().product::<usize>(),
             IrType::Named(_) | IrType::Struct(_) | IrType::Str | IrType::Infer => 0,
@@ -35,15 +43,31 @@ impl IrType {
 
 #[derive(Debug, Clone)]
 pub enum IrBinOp {
-    Add, Sub, Mul, Div, Mod,
-    Eq, Ne, Lt, Le, Gt, Ge,
-    And, Or,
-    BitAnd, BitOr, BitXor, Shl, Shr,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 #[derive(Debug, Clone)]
 pub enum IrUnOp {
-    Neg, Not, BitNot,
+    Neg,
+    Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +81,8 @@ pub enum IrExpr {
     Unary(IrUnOp, Box<IrExpr>, IrType),
     Load(Box<IrExpr>),
     AddrOf(Box<IrExpr>),
+    Borrow(Box<IrExpr>, bool), // true = mutable borrow
+    Deref(Box<IrExpr>),
     Field(Box<IrExpr>, String, IrType),
     Index(Box<IrExpr>, Vec<Box<IrExpr>>, IrType),
     Call(String, Vec<IrExpr>, IrType),
@@ -65,11 +91,18 @@ pub enum IrExpr {
     TensorInit(Vec<IrExpr>, IrType),
     StructInit(String, Vec<(String, IrExpr)>, IrType),
     SizeOf(IrType),
+    Match(Box<IrExpr>, Vec<IrArm>),
+}
+
+#[derive(Debug, Clone)]
+pub struct IrArm {
+    pub pattern: crate::ast::Pattern,
+    pub body: IrExpr,
 }
 
 #[derive(Debug, Clone)]
 pub enum IrStmt {
-    VarDecl(String, IrType, Option<IrExpr>, bool, bool),
+    VarDecl(String, IrType, Option<IrExpr>, bool, bool, MemoryRegion),
     Assign(IrExpr, IrExpr),
     Expr(IrExpr),
     If(IrExpr, Vec<IrStmt>, Vec<IrStmt>),

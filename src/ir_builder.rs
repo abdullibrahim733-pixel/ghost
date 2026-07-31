@@ -8,34 +8,69 @@ pub struct IrBuilder {
     locals: HashMap<String, IrType>,
     loop_labels: Vec<String>,
     loop_count: usize,
+    arena_vars: HashMap<String, Vec<String>>,
 }
 
 impl IrBuilder {
     pub fn new(symbols: SymbolTable) -> Self {
-        IrBuilder { symbols, locals: HashMap::new(), loop_labels: Vec::new(), loop_count: 0 }
+        IrBuilder {
+            symbols,
+            locals: HashMap::new(),
+            loop_labels: Vec::new(),
+            loop_count: 0,
+            arena_vars: HashMap::new(),
+        }
     }
 
     pub fn lower(&mut self, program: &Program) -> IrModule {
         let mut struct_types = Vec::new();
         let mut globals = Vec::new();
         let mut functions = Vec::new();
+        let mut arena_globals = Vec::new();
 
         for decl in &program.decls {
             match decl {
                 Decl::Struct { name, fields, .. } => {
                     struct_types.push(self.lower_struct(name, fields));
                 }
-                Decl::AsyncTask { name, params, body, .. } => {
+                Decl::AsyncTask {
+                    name, params, body, ..
+                } => {
                     functions.push(self.lower_task(name, params, body));
                 }
-                Decl::Static { name, typ, init, .. } => {
+                Decl::Static {
+                    name, typ, init, ..
+                } => {
                     globals.push(self.lower_static(name, typ, init));
                 }
-                Decl::GlobalLet { name, typ, init, mutable, .. } => {
+                Decl::GlobalLet {
+                    name,
+                    typ,
+                    init,
+                    mutable,
+                    ..
+                } => {
                     globals.push(self.lower_global_let(name, typ, init, *mutable));
+                }
+                Decl::Arena {
+                    name, size, region, ..
+                } => {
+                    // Emit an arena as a global byte array
+                    let arena_name = format!("arena_{}", name.name);
+                    arena_globals.push(IrGlobal {
+                        name: arena_name.clone(),
+                        typ: IrType::Array(Box::new(IrType::U8), *size as usize),
+                        is_plastic: false,
+                        memory_region: region.clone(),
+                        init: None,
+                        is_constant: false,
+                    });
+                    self.arena_vars.insert(name.name.clone(), Vec::new());
                 }
             }
         }
+
+        globals.extend(arena_globals);
 
         IrModule {
             name: "main".to_string(),
@@ -48,10 +83,17 @@ impl IrBuilder {
     fn lower_struct(&mut self, name: &Ident, fields: &[StructField]) -> IrStructType {
         IrStructType {
             name: name.name.clone(),
-            fields: fields.iter().map(|f| {
-                let typ = self.resolve_ast_type(f.typ.as_ref());
-                IrField { name: f.name.name.clone(), typ, is_plastic: false }
-            }).collect(),
+            fields: fields
+                .iter()
+                .map(|f| {
+                    let typ = self.resolve_ast_type(f.typ.as_ref());
+                    IrField {
+                        name: f.name.name.clone(),
+                        typ,
+                        is_plastic: false,
+                    }
+                })
+                .collect(),
         }
     }
 
@@ -83,7 +125,12 @@ impl IrBuilder {
         }
     }
 
-    fn lower_static(&mut self, name: &Ident, _typ: &Option<Type>, _init: &Option<Box<Expr>>) -> IrGlobal {
+    fn lower_static(
+        &mut self,
+        name: &Ident,
+        _typ: &Option<Type>,
+        _init: &Option<Box<Expr>>,
+    ) -> IrGlobal {
         let typ = self.resolve_name_type(&name.name).unwrap_or(IrType::Infer);
         IrGlobal {
             name: name.name.clone(),
@@ -95,7 +142,13 @@ impl IrBuilder {
         }
     }
 
-    fn lower_global_let(&mut self, name: &Ident, typ: &Option<Type>, init: &Option<Box<Expr>>, mutable: bool) -> IrGlobal {
+    fn lower_global_let(
+        &mut self,
+        name: &Ident,
+        typ: &Option<Type>,
+        init: &Option<Box<Expr>>,
+        mutable: bool,
+    ) -> IrGlobal {
         let ir_typ = if let Some(t) = typ {
             self.resolve_ast_type(Some(t))
         } else if let Some(var_info) = self.symbols.globals.get(&name.name) {
@@ -108,7 +161,11 @@ impl IrBuilder {
             name: name.name.clone(),
             typ: ir_typ,
             is_plastic: false,
-            memory_region: if mutable { MemoryRegion::Sram } else { MemoryRegion::Flash },
+            memory_region: if mutable {
+                MemoryRegion::Sram
+            } else {
+                MemoryRegion::Flash
+            },
             init: init.as_ref().map(|e| self.lower_expr(e.as_ref())),
             is_constant: !mutable,
         }
@@ -120,7 +177,15 @@ impl IrBuilder {
 
     fn lower_stmt(&mut self, stmt: &Stmt) -> Option<IrStmt> {
         Some(match stmt {
-            Stmt::Let { name, typ, init, region: _, mutable, plastic, .. } => {
+            Stmt::Let {
+                name,
+                typ,
+                init,
+                region,
+                mutable,
+                plastic,
+                ..
+            } => {
                 let ir_typ = if let Some(t) = typ {
                     self.resolve_ast_type(Some(t))
                 } else if let Some(init_expr) = init {
@@ -130,53 +195,74 @@ impl IrBuilder {
                 };
                 let ir_init = init.as_ref().map(|e| self.lower_expr(e.as_ref()));
                 self.locals.insert(name.name.clone(), ir_typ.clone());
-                IrStmt::VarDecl(name.name.clone(), ir_typ, ir_init, *mutable, *plastic)
+                IrStmt::VarDecl(
+                    name.name.clone(),
+                    ir_typ,
+                    ir_init,
+                    *mutable,
+                    *plastic,
+                    region.clone(),
+                )
             }
-            Stmt::Assign { target, value, .. } => {
-                IrStmt::Assign(self.lower_expr(target.as_ref()), self.lower_expr(value.as_ref()))
-            }
+            Stmt::Assign { target, value, .. } => IrStmt::Assign(
+                self.lower_expr(target.as_ref()),
+                self.lower_expr(value.as_ref()),
+            ),
             Stmt::Expr(expr) => IrStmt::Expr(self.lower_expr(expr.as_ref())),
-            Stmt::Wait { expr, .. } => {
-                match expr.as_ref() {
-                    Expr::BinOp { left, right, .. } => {
-                        let duration = self.eval_const_int(left.as_ref());
-                        let _unit = self.eval_unit_name(right.as_ref());
-                        IrStmt::Wait(duration, 0)
-                    }
-                    _ => {
-                        let duration = self.eval_const_int(expr.as_ref());
-                        IrStmt::Wait(duration, 0)
-                    }
+            Stmt::Wait { expr, .. } => match expr.as_ref() {
+                Expr::BinOp { left, right, .. } => {
+                    let duration = self.eval_const_int(left.as_ref());
+                    let _unit = self.eval_unit_name(right.as_ref());
+                    IrStmt::Wait(duration, 0)
                 }
-            }
-            Stmt::Reward { target, activation, amount, .. } => {
-                IrStmt::Reward(
-                    self.lower_expr(target.as_ref()),
-                    self.lower_expr(activation.as_ref()),
-                    self.lower_expr(amount.as_ref()),
-                )
-            }
-            Stmt::Punish { target, activation, amount, .. } => {
-                IrStmt::Punish(
-                    self.lower_expr(target.as_ref()),
-                    self.lower_expr(activation.as_ref()),
-                    self.lower_expr(amount.as_ref()),
-                )
-            }
-            Stmt::MutateLifecycle { target, threshold, .. } => {
-                IrStmt::MutateLifecycle(
-                    self.lower_expr(target.as_ref()),
-                    self.lower_expr(threshold.as_ref()),
-                )
-            }
-            Stmt::If { cond, then, elifs, else_, .. } => {
+                _ => {
+                    let duration = self.eval_const_int(expr.as_ref());
+                    IrStmt::Wait(duration, 0)
+                }
+            },
+            Stmt::Reward {
+                target,
+                activation,
+                amount,
+                ..
+            } => IrStmt::Reward(
+                self.lower_expr(target.as_ref()),
+                self.lower_expr(activation.as_ref()),
+                self.lower_expr(amount.as_ref()),
+            ),
+            Stmt::Punish {
+                target,
+                activation,
+                amount,
+                ..
+            } => IrStmt::Punish(
+                self.lower_expr(target.as_ref()),
+                self.lower_expr(activation.as_ref()),
+                self.lower_expr(amount.as_ref()),
+            ),
+            Stmt::MutateLifecycle {
+                target, threshold, ..
+            } => IrStmt::MutateLifecycle(
+                self.lower_expr(target.as_ref()),
+                self.lower_expr(threshold.as_ref()),
+            ),
+            Stmt::If {
+                cond,
+                then,
+                elifs,
+                else_,
+                ..
+            } => {
                 let mut body = self.lower_stmts(then);
                 for (e_cond, e_body) in elifs {
                     let e_ir_cond = self.lower_expr(&e_cond);
                     let e_ir_body = self.lower_stmts(e_body);
                     body.push(IrStmt::If(e_ir_cond, e_ir_body, Vec::new()));
                 }
-                let else_body = else_.as_ref().map(|e| self.lower_stmts(e)).unwrap_or_default();
+                let else_body = else_
+                    .as_ref()
+                    .map(|e| self.lower_stmts(e))
+                    .unwrap_or_default();
                 IrStmt::If(self.lower_expr(cond.as_ref()), body, else_body)
             }
             Stmt::Loop { body, .. } => {
@@ -193,19 +279,17 @@ impl IrBuilder {
             Stmt::Return { value, .. } => {
                 IrStmt::Return(value.as_ref().map(|e| self.lower_expr(e.as_ref())))
             }
-            Stmt::Run { task, .. } => {
-                match task.as_ref() {
-                    Expr::Call { callee, args, .. } => {
-                        let name = match callee.as_ref() {
-                            Expr::Ident(id) => id.name.clone(),
-                            _ => format!("{:?}", callee),
-                        };
-                        let ir_args = args.iter().map(|a| self.lower_expr(a)).collect();
-                        IrStmt::Run(name, ir_args)
-                    }
-                    _ => IrStmt::Run(format!("{:?}", task), Vec::new()),
+            Stmt::Run { task, .. } => match task.as_ref() {
+                Expr::Call { callee, args, .. } => {
+                    let name = match callee.as_ref() {
+                        Expr::Ident(id) => id.name.clone(),
+                        _ => format!("{:?}", callee),
+                    };
+                    let ir_args = args.iter().map(|a| self.lower_expr(a)).collect();
+                    IrStmt::Run(name, ir_args)
                 }
-            }
+                _ => IrStmt::Run(format!("{:?}", task), Vec::new()),
+            },
         })
     }
 
@@ -215,8 +299,13 @@ impl IrBuilder {
             Expr::FloatLit(n, _) => IrExpr::ConstFloat(*n, IrType::F32),
             Expr::StringLit(s, _) => IrExpr::ConstString(s.clone()),
             Expr::BoolLit(b, _) => IrExpr::ConstBool(*b),
-            Expr::Ident(ident) => IrExpr::Var(ident.name.clone(), self.resolve_name_type(&ident.name).unwrap_or(IrType::Infer)),
-            Expr::BinOp { op, left, right, .. } => {
+            Expr::Ident(ident) => IrExpr::Var(
+                ident.name.clone(),
+                self.resolve_name_type(&ident.name).unwrap_or(IrType::Infer),
+            ),
+            Expr::BinOp {
+                op, left, right, ..
+            } => {
                 let l = self.lower_expr(left.as_ref());
                 let r = self.lower_expr(right.as_ref());
                 let ir_op = self.lower_binop(op);
@@ -228,7 +317,10 @@ impl IrBuilder {
                 IrExpr::Unary(self.lower_unop(op), Box::new(e), IrType::Infer)
             }
             Expr::Call { callee, args, .. } => {
-                if let Expr::FieldAccess { receiver, field, .. } = callee.as_ref() {
+                if let Expr::FieldAccess {
+                    receiver, field, ..
+                } = callee.as_ref()
+                {
                     let _recv = self.lower_expr(receiver.as_ref());
                     let ir_args: Vec<IrExpr> = args.iter().map(|a| self.lower_expr(a)).collect();
                     let name = format!("{}::{}", self.expr_name(receiver), field.name);
@@ -241,21 +333,55 @@ impl IrBuilder {
                 let ir_args = args.iter().map(|a| self.lower_expr(a)).collect();
                 IrExpr::Call(name, ir_args, IrType::Infer)
             }
-            Expr::MethodCall { receiver, method, args, .. } => {
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
                 let recv = self.lower_expr(receiver.as_ref());
                 let ir_args = args.iter().map(|a| self.lower_expr(a)).collect();
                 IrExpr::MethodCall(Box::new(recv), method.name.clone(), ir_args, IrType::Infer)
             }
-            Expr::FieldAccess { receiver, field, .. } => {
+            Expr::FieldAccess {
+                receiver, field, ..
+            } => {
                 let recv = self.lower_expr(receiver.as_ref());
                 let ftyp = self.infer_field_type(&recv, &field.name);
                 IrExpr::Field(Box::new(recv), field.name.clone(), ftyp)
             }
-            Expr::Index { target, indices, .. } => {
+            Expr::Index {
+                target, indices, ..
+            } => {
                 let t = self.lower_expr(target.as_ref());
-                let idxs = indices.iter().map(|i| Box::new(self.lower_expr(i.as_ref()))).collect();
+                let idxs = indices
+                    .iter()
+                    .map(|i| Box::new(self.lower_expr(i.as_ref())))
+                    .collect();
                 let elem_typ = self.infer_elem_type(&t);
                 IrExpr::Index(Box::new(t), idxs, elem_typ)
+            }
+            Expr::Borrow {
+                target, mutable, ..
+            } => {
+                let inner = self.lower_expr(target.as_ref());
+                IrExpr::Borrow(Box::new(inner), *mutable)
+            }
+            Expr::Deref { target, .. } => {
+                let inner = self.lower_expr(target.as_ref());
+                IrExpr::Deref(Box::new(inner))
+            }
+            Expr::Match { expr, arms, .. } => {
+                let disc = self.lower_expr(expr.as_ref());
+                let _disc_type = self.expr_type(&disc);
+                let arms_lowered: Vec<IrArm> = arms
+                    .iter()
+                    .map(|arm| IrArm {
+                        pattern: arm.pattern.clone(),
+                        body: self.lower_expr(arm.body.as_ref()),
+                    })
+                    .collect();
+                IrExpr::Match(Box::new(disc), arms_lowered)
             }
             Expr::GenericType { name, args: _, .. } => {
                 let tname = name.name.clone();
@@ -313,7 +439,15 @@ impl IrBuilder {
             return Some(var_info.typ.clone());
         }
         if let Some(fn_info) = self.symbols.tasks.get(name) {
-            return Some(IrType::Named(format!("fn({})", fn_info.params.iter().map(|p| format!("{:?}", p.typ)).collect::<Vec<_>>().join(","))));
+            return Some(IrType::Named(format!(
+                "fn({})",
+                fn_info
+                    .params
+                    .iter()
+                    .map(|p| format!("{:?}", p.typ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )));
         }
         if let Some(_struct_info) = self.symbols.structs.get(name) {
             return Some(IrType::Struct(name.to_string()));
@@ -334,7 +468,14 @@ impl IrBuilder {
 
     fn binary_result_type(&self, op: &IrBinOp, left: &IrExpr, _right: &IrExpr) -> IrType {
         match op {
-            IrBinOp::Eq | IrBinOp::Ne | IrBinOp::Lt | IrBinOp::Le | IrBinOp::Gt | IrBinOp::Ge | IrBinOp::And | IrBinOp::Or => IrType::Bool,
+            IrBinOp::Eq
+            | IrBinOp::Ne
+            | IrBinOp::Lt
+            | IrBinOp::Le
+            | IrBinOp::Gt
+            | IrBinOp::Ge
+            | IrBinOp::And
+            | IrBinOp::Or => IrType::Bool,
             _ => self.expr_type(left),
         }
     }
@@ -353,6 +494,21 @@ impl IrBuilder {
             IrExpr::Field(_, _, t) => t.clone(),
             IrExpr::Index(_, _, t) => t.clone(),
             IrExpr::Load(e) => self.expr_type(e),
+            IrExpr::Borrow(e, mutable) => {
+                let inner = self.expr_type(e);
+                if *mutable {
+                    IrType::MutPointer(Box::new(inner))
+                } else {
+                    IrType::Pointer(Box::new(inner))
+                }
+            }
+            IrExpr::Deref(e) => {
+                let t = self.expr_type(e);
+                match &t {
+                    IrType::Pointer(inner) | IrType::MutPointer(inner) => *inner.clone(),
+                    _ => IrType::Infer,
+                }
+            }
             _ => IrType::Infer,
         }
     }
@@ -368,7 +524,9 @@ impl IrBuilder {
     fn expr_name(&self, expr: &Expr) -> String {
         match expr {
             Expr::Ident(id) => id.name.clone(),
-            Expr::FieldAccess { receiver, field, .. } => {
+            Expr::FieldAccess {
+                receiver, field, ..
+            } => {
                 format!("{}::{}", self.expr_name(receiver.as_ref()), field.name)
             }
             _ => format!("{:?}", expr),

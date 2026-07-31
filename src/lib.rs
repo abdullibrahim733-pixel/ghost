@@ -1,17 +1,17 @@
-pub mod tokenizer;
 pub mod ast;
-pub mod parser;
-pub mod ir;
-pub mod typecheck;
-pub mod ir_builder;
 pub mod codegen;
+pub mod ir;
+pub mod ir_builder;
+pub mod parser;
 pub mod plasticity;
+pub mod tokenizer;
+pub mod typecheck;
 pub mod vm;
 
 use ast::Program;
-use ir::IrModule;
-use codegen::Target;
 use codegen::compile::CompileResult;
+use codegen::Target;
+use ir::IrModule;
 use vm::Vm;
 
 /// Compile a Ghost source file. Returns the parsed AST.
@@ -20,7 +20,11 @@ pub fn compile(source: &str) -> Result<Program, Vec<String>> {
 }
 
 /// Full compilation pipeline: parse → typecheck → lower → codegen
-pub fn compile_full(source: &str, _name: &str, target: &str) -> Result<PipelineResult, Vec<String>> {
+pub fn compile_full(
+    source: &str,
+    _name: &str,
+    target: &str,
+) -> Result<PipelineResult, Vec<String>> {
     let program = parser::Parser::parse(source)?;
 
     let mut tc = typecheck::TypeChecker::new();

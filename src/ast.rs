@@ -17,7 +17,7 @@ pub enum Type {
     /// tensor<T, [dims...]>
     Tensor {
         elem: Box<Type>,
-        dims: Vec<i64>,  // compile-time known dimensions
+        dims: Vec<i64>, // compile-time known dimensions
         span: Span,
     },
     /// Pin<Port, N, Mode>
@@ -30,15 +30,11 @@ pub enum Type {
     /// Named type (user struct or built-in like `Model`)
     Named(Ident),
     /// Reference type &T
-    Ref {
-        inner: Box<Type>,
-        span: Span,
-    },
+    Ref { inner: Box<Type>, span: Span },
+    /// Mutable reference type &mut T
+    MutRef { inner: Box<Type>, span: Span },
     /// Tuple type (A, B)
-    Tuple {
-        types: Vec<Type>,
-        span: Span,
-    },
+    Tuple { types: Vec<Type>, span: Span },
     /// Function type (A, B) -> C
     Function {
         params: Vec<Type>,
@@ -72,6 +68,8 @@ pub enum MemoryRegion {
     Sram,
     Psram,
     Flash,
+    Heap,
+    Arena(String),
     None,
 }
 
@@ -178,10 +176,7 @@ pub enum Expr {
         span: Span,
     },
     /// Block expression
-    Block {
-        stmts: Vec<Stmt>,
-        span: Span,
-    },
+    Block { stmts: Vec<Stmt>, span: Span },
     /// If expression
     If {
         cond: Box<Expr>,
@@ -208,6 +203,14 @@ pub enum Expr {
         args: Vec<Expr>,
         span: Span,
     },
+    /// Borrow expression: &expr or &mut expr
+    Borrow {
+        target: Box<Expr>,
+        mutable: bool,
+        span: Span,
+    },
+    /// Dereference expression: *expr
+    Deref { target: Box<Expr>, span: Span },
     /// Error recovery
     Error(Span),
 }
@@ -249,10 +252,7 @@ pub enum Stmt {
     /// Expression statement
     Expr(Box<Expr>),
     /// Wait statement: wait expr
-    Wait {
-        expr: Box<Expr>,
-        span: Span,
-    },
+    Wait { expr: Box<Expr>, span: Span },
     /// Reward statement: reward X matching_pathways_for Y by Z
     Reward {
         target: Box<Expr>,
@@ -282,15 +282,9 @@ pub enum Stmt {
         span: Span,
     },
     /// Loop statement
-    Loop {
-        body: Vec<Stmt>,
-        span: Span,
-    },
+    Loop { body: Vec<Stmt>, span: Span },
     /// Block
-    Block {
-        stmts: Vec<Stmt>,
-        span: Span,
-    },
+    Block { stmts: Vec<Stmt>, span: Span },
     /// Break
     Break(Span),
     /// Continue
@@ -301,10 +295,7 @@ pub enum Stmt {
         span: Span,
     },
     /// Run (spawn async task): run task_name(args)
-    Run {
-        task: Box<Expr>,
-        span: Span,
-    },
+    Run { task: Box<Expr>, span: Span },
 }
 
 // ─── Declarations ───
@@ -338,6 +329,13 @@ pub enum Decl {
         typ: Option<Type>,
         init: Option<Box<Expr>>,
         mutable: bool,
+        span: Span,
+    },
+    /// Arena declaration: arena name(size)
+    Arena {
+        name: Ident,
+        size: i64,
+        region: MemoryRegion,
         span: Span,
     },
 }

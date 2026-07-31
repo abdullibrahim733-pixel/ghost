@@ -1,0 +1,15 @@
+# Minimal Ghost test
+let LED_BUILTIN = 21
+let BLUE = 31
+
+async task main()
+    ghost_gpio_mode(LED_BUILTIN, 1)
+    ghost_gpio_set(LED_BUILTIN, 1)
+    ghost_wait_ms(500)
+    st7789_fill(BLUE)
+
+    changeable count = 0
+    loop
+        count = count + 1
+        if count == 3
+            break

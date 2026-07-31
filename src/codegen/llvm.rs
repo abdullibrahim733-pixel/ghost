@@ -1,10 +1,13 @@
+use super::{memory_region_section, Target};
+use crate::ast::MemoryRegion;
 use crate::ir::*;
-use super::{Target, memory_region_section};
 use std::collections::HashMap;
 
 pub struct LlvmEmitter {
     strings: Vec<String>,
     string_map: HashMap<String, usize>,
+    tensor_sizes: HashMap<String, usize>,
+    global_vars: HashMap<String, String>,
 }
 
 impl LlvmEmitter {
@@ -12,6 +15,8 @@ impl LlvmEmitter {
         LlvmEmitter {
             strings: Vec::new(),
             string_map: HashMap::new(),
+            tensor_sizes: HashMap::new(),
+            global_vars: HashMap::new(),
         }
     }
 
@@ -44,8 +49,10 @@ impl LlvmEmitter {
 
     fn register_strings_in_stmt(&mut self, stmt: &IrStmt) {
         match stmt {
-            IrStmt::VarDecl(_, _, init, _, _) => {
-                if let Some(e) = init { self.register_strings_in_expr(e); }
+            IrStmt::VarDecl(_, _, init, _, _, _) => {
+                if let Some(e) = init {
+                    self.register_strings_in_expr(e);
+                }
             }
             IrStmt::Assign(target, value) => {
                 self.register_strings_in_expr(target);
@@ -75,7 +82,9 @@ impl LlvmEmitter {
                 self.register_strings_in_expr(threshold);
             }
             IrStmt::Run(_, args) => {
-                for a in args { self.register_strings_in_expr(a); }
+                for a in args {
+                    self.register_strings_in_expr(a);
+                }
             }
             _ => {}
         }
@@ -83,32 +92,46 @@ impl LlvmEmitter {
 
     fn register_strings_in_expr(&mut self, expr: &IrExpr) {
         match expr {
-            IrExpr::ConstString(s) => { self.register_string(s); }
+            IrExpr::ConstString(s) => {
+                self.register_string(s);
+            }
             IrExpr::Binary(_, left, right, _) => {
                 self.register_strings_in_expr(left);
                 self.register_strings_in_expr(right);
             }
             IrExpr::Unary(_, e, _) => self.register_strings_in_expr(e),
             IrExpr::Call(_, args, _) => {
-                for a in args { self.register_strings_in_expr(a); }
+                for a in args {
+                    self.register_strings_in_expr(a);
+                }
             }
             IrExpr::MethodCall(recv, _, args, _) => {
                 self.register_strings_in_expr(recv);
-                for a in args { self.register_strings_in_expr(a); }
+                for a in args {
+                    self.register_strings_in_expr(a);
+                }
             }
             IrExpr::Field(recv, _, _) => self.register_strings_in_expr(recv),
             IrExpr::Index(target, indices, _) => {
                 self.register_strings_in_expr(target);
-                for i in indices { self.register_strings_in_expr(i); }
+                for i in indices {
+                    self.register_strings_in_expr(i);
+                }
             }
             IrExpr::Load(e) => self.register_strings_in_expr(e),
             IrExpr::AddrOf(e) => self.register_strings_in_expr(e),
+            IrExpr::Borrow(e, _) => self.register_strings_in_expr(e),
+            IrExpr::Deref(e) => self.register_strings_in_expr(e),
             IrExpr::Cast(e, _) => self.register_strings_in_expr(e),
             IrExpr::TensorInit(vals, _) => {
-                for v in vals { self.register_strings_in_expr(v); }
+                for v in vals {
+                    self.register_strings_in_expr(v);
+                }
             }
             IrExpr::StructInit(_, fields, _) => {
-                for (_, e) in fields { self.register_strings_in_expr(e); }
+                for (_, e) in fields {
+                    self.register_strings_in_expr(e);
+                }
             }
             _ => {}
         }
@@ -117,7 +140,10 @@ impl LlvmEmitter {
     fn emit_string_globals(&self, out: &mut String) {
         for (i, s) in self.strings.iter().enumerate() {
             let len = s.len() + 1;
-            out.push_str(&format!("@.str.{} = private unnamed_addr constant [{} x i8] c\"", i, len));
+            out.push_str(&format!(
+                "@.str.{} = private unnamed_addr constant [{} x i8] c\"",
+                i, len
+            ));
             for &b in s.as_bytes() {
                 match b {
                     b'\\' => out.push_str("\\\\"),
@@ -145,7 +171,11 @@ impl LlvmEmitter {
 
     fn emit_struct_type(&self, out: &mut String, st: &IrStructType) {
         out.push_str(&format!("%struct.{} = type {{ ", st.name));
-        let field_types: Vec<String> = st.fields.iter().map(|f| self.ir_type_to_llvm(&f.typ)).collect();
+        let field_types: Vec<String> = st
+            .fields
+            .iter()
+            .map(|f| self.ir_type_to_llvm(&f.typ))
+            .collect();
         out.push_str(&field_types.join(", "));
         out.push_str(" }\n\n");
     }
@@ -174,9 +204,11 @@ impl LlvmEmitter {
     fn emit_function(&mut self, out: &mut String, f: &IrFunction) {
         let ret_lt = self.ir_type_to_llvm(&f.return_type);
         out.push_str(&format!("define {} @{}(", ret_lt, f.name));
-        let param_strs: Vec<String> = f.params.iter().map(|p| {
-            format!("{} %{}.param", self.ir_type_to_llvm(&p.typ), p.name)
-        }).collect();
+        let param_strs: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| format!("{} %{}.param", self.ir_type_to_llvm(&p.typ), p.name))
+            .collect();
         out.push_str(&param_strs.join(", "));
         out.push_str(") {\n");
 
@@ -184,8 +216,16 @@ impl LlvmEmitter {
 
         for p in &f.params {
             let lt = self.ir_type_to_llvm(&p.typ);
-            out.push_str(&format!("  %{} = alloca {}, align {}\n", p.name, lt, p.typ.size_of().max(1)));
-            out.push_str(&format!("  store {} %{}.param, ptr %{}\n", lt, p.name, p.name));
+            out.push_str(&format!(
+                "  %{} = alloca {}, align {}\n",
+                p.name,
+                lt,
+                p.typ.size_of().max(1)
+            ));
+            out.push_str(&format!(
+                "  store {} %{}.param, ptr %{}\n",
+                lt, p.name, p.name
+            ));
         }
 
         for stmt in &f.body {
@@ -200,9 +240,43 @@ impl LlvmEmitter {
 
     fn emit_stmt(&mut self, out: &mut String, stmt: &IrStmt, var_count: &mut usize) {
         match stmt {
-            IrStmt::VarDecl(name, typ, init, _mutable, _plastic) => {
+            IrStmt::VarDecl(name, typ, init, _mutable, _plastic, region) => {
+                if *region != MemoryRegion::None {
+                    let section = memory_region_section(region);
+                    let lt = self.ir_type_to_llvm(typ);
+                    let align = typ.size_of().max(1);
+                    let global_name = format!("{}.local", name);
+                    self.global_vars.insert(name.clone(), global_name.clone());
+                    out.push_str(&format!(
+                        "  @{} = private global {} zeroinitializer, section \"{}\", align {}\n",
+                        global_name, lt, section, align
+                    ));
+                    if let Some(init_expr) = init {
+                        let val = self.ir_expr_to_llvm(out, var_count, init_expr);
+                        out.push_str(&format!("  store {} {}, ptr @{}\n", lt, val, global_name));
+                    }
+                    return;
+                }
+                if let Some(IrExpr::Call(fn_name, args, _)) = init {
+                    if fn_name == "tensor" && !args.is_empty() {
+                        if let IrExpr::ConstInt(n, _) = &args[0] {
+                            let n = *n as usize;
+                            self.tensor_sizes.insert(name.clone(), n);
+                            out.push_str(&format!(
+                                "  %{} = alloca [{} x float], align 4\n",
+                                name, n
+                            ));
+                            return;
+                        }
+                    }
+                }
                 let lt = self.ir_type_to_llvm(typ);
-                out.push_str(&format!("  %{} = alloca {}, align {}\n", name, lt, typ.size_of().max(1)));
+                out.push_str(&format!(
+                    "  %{} = alloca {}, align {}\n",
+                    name,
+                    lt,
+                    typ.size_of().max(1)
+                ));
                 if let Some(init_expr) = init {
                     let val = self.ir_expr_to_llvm(out, var_count, init_expr);
                     out.push_str(&format!("  store {} {}, ptr %{}\n", lt, val, name));
@@ -211,8 +285,12 @@ impl LlvmEmitter {
             IrStmt::Assign(target, value) => {
                 let val = self.ir_expr_to_llvm(out, var_count, value);
                 let target_addr = self.ir_expr_to_llvm_addr(out, var_count, target);
-                out.push_str(&format!("  store {} {}, ptr {}\n",
-                    self.ir_expr_to_llvm_type(value), val, target_addr));
+                out.push_str(&format!(
+                    "  store {} {}, ptr {}\n",
+                    self.ir_expr_to_llvm_type(value),
+                    val,
+                    target_addr
+                ));
             }
             IrStmt::Expr(expr) => {
                 self.ir_expr_to_llvm(out, var_count, expr);
@@ -224,7 +302,10 @@ impl LlvmEmitter {
                 let end_label = format!("if.end.{}", *var_count);
                 *var_count += 1;
 
-                out.push_str(&format!("  br i1 {}, label %{}, label %{}\n", cond_val, then_label, else_label));
+                out.push_str(&format!(
+                    "  br i1 {}, label %{}, label %{}\n",
+                    cond_val, then_label, else_label
+                ));
                 out.push_str(&format!("{}:\n", then_label));
                 for s in then_body {
                     self.emit_stmt(out, s, var_count);
@@ -262,24 +343,40 @@ impl LlvmEmitter {
                 out.push_str(&format!("  call void @ghost_wait_ms(i64 {})\n", duration));
             }
             IrStmt::Reward(target, _, amount) => {
-                let t = self.ir_expr_to_llvm(out, var_count, target);
+                let (ptr, len) = self.tensor_target_addr(out, var_count, target);
                 let a = self.ir_expr_to_llvm(out, var_count, amount);
-                out.push_str(&format!("  call void @ghost_reward(ptr {}, float {})\n", t, a));
+                out.push_str(&format!(
+                    "  call void @ghost_reward({}, i32 {}, float {})\n",
+                    ptr, len, a
+                ));
             }
             IrStmt::Punish(target, _, amount) => {
-                let t = self.ir_expr_to_llvm(out, var_count, target);
+                let (ptr, len) = self.tensor_target_addr(out, var_count, target);
                 let a = self.ir_expr_to_llvm(out, var_count, amount);
-                out.push_str(&format!("  call void @ghost_punish(ptr {}, float {})\n", t, a));
+                out.push_str(&format!(
+                    "  call void @ghost_punish({}, i32 {}, float {})\n",
+                    ptr, len, a
+                ));
             }
             IrStmt::MutateLifecycle(target, threshold) => {
-                let t = self.ir_expr_to_llvm(out, var_count, target);
+                let (ptr, len) = self.tensor_target_addr(out, var_count, target);
                 let th = self.ir_expr_to_llvm(out, var_count, threshold);
-                out.push_str(&format!("  call void @ghost_mutate_lifecycle(ptr {}, float {})\n", t, th));
+                out.push_str(&format!(
+                    "  call void @ghost_mutate_lifecycle({}, i32 {}, float {})\n",
+                    ptr, len, th
+                ));
             }
             IrStmt::Run(name, args) => {
-                let arg_strs: Vec<String> = args.iter().map(|a| {
-                    format!("{} {}", self.ir_expr_to_llvm_type(a), self.ir_expr_to_llvm(out, var_count, a))
-                }).collect();
+                let arg_strs: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            "{} {}",
+                            self.ir_expr_to_llvm_type(a),
+                            self.ir_expr_to_llvm(out, var_count, a)
+                        )
+                    })
+                    .collect();
                 out.push_str(&format!("  call void @{}({})\n", name, arg_strs.join(", ")));
             }
             IrStmt::Block(stmts) => {
@@ -301,7 +398,7 @@ impl LlvmEmitter {
             IrType::I64 | IrType::U64 => "i64".to_string(),
             IrType::F32 => "float".to_string(),
             IrType::F64 => "double".to_string(),
-            IrType::Pointer(_inner) => format!("ptr"),
+            IrType::Pointer(_inner) | IrType::MutPointer(_inner) => format!("ptr"),
             IrType::Array(elem, n) => format!("[{} x {}]", n, self.ir_type_to_llvm(elem)),
             IrType::Struct(name) => format!("%struct.{}*", name),
             IrType::Tensor(elem, dims) => {
@@ -315,24 +412,35 @@ impl LlvmEmitter {
         }
     }
 
-    fn ir_expr_to_llvm(&mut self, out: &mut String, var_count: &mut usize, expr: &IrExpr) -> String {
+    fn ir_expr_to_llvm(
+        &mut self,
+        out: &mut String,
+        var_count: &mut usize,
+        expr: &IrExpr,
+    ) -> String {
         match expr {
             IrExpr::ConstInt(n, ..) => n.to_string(),
-            IrExpr::ConstFloat(n, t) => {
-                match t {
-                    IrType::F32 => format!("bitcast (i32 {} to float)", (*n as f32).to_bits()),
-                    _ => format!("bitcast (i64 {} to double)", n.to_bits()),
+            IrExpr::ConstFloat(n, t) => match t {
+                IrType::F32 => format!("bitcast (i32 {} to float)", (*n as f32).to_bits()),
+                _ => format!("bitcast (i64 {} to double)", n.to_bits()),
+            },
+            IrExpr::ConstBool(b) => {
+                if *b {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
                 }
             }
-            IrExpr::ConstBool(b) => if *b { "true".to_string() } else { "false".to_string() },
-            IrExpr::ConstString(s) => {
-                self.string_ref(s)
-            }
+            IrExpr::ConstString(s) => self.string_ref(s),
             IrExpr::Var(name, t) => {
                 let lt = self.ir_type_to_llvm(t);
                 let tmp = format!("%{}.load.{}", name, *var_count);
                 *var_count += 1;
-                out.push_str(&format!("  {} = load {}, ptr %{}\n", tmp, lt, name));
+                if let Some(global_name) = self.global_vars.get(name) {
+                    out.push_str(&format!("  {} = load {}, ptr @{}\n", tmp, lt, global_name));
+                } else {
+                    out.push_str(&format!("  {} = load {}, ptr %{}\n", tmp, lt, name));
+                }
                 tmp
             }
             IrExpr::Binary(op, left, right, t) => {
@@ -355,22 +463,28 @@ impl LlvmEmitter {
                     IrBinOp::Ge => ("icmp sge".to_string(), true),
                     IrBinOp::And => ("and i1".to_string(), false),
                     IrBinOp::Or => ("or i1".to_string(), false),
-                    _ => (match op {
-                        IrBinOp::Add => format!("add {}", res_lt),
-                        IrBinOp::Sub => format!("sub {}", res_lt),
-                        IrBinOp::Mul => format!("mul {}", res_lt),
-                        IrBinOp::Div => format!("sdiv {}", res_lt),
-                        IrBinOp::Mod => format!("srem {}", res_lt),
-                        IrBinOp::BitAnd => format!("and {}", res_lt),
-                        IrBinOp::BitOr => format!("or {}", res_lt),
-                        IrBinOp::BitXor => format!("xor {}", res_lt),
-                        IrBinOp::Shl => format!("shl {}", res_lt),
-                        IrBinOp::Shr => format!("ashr {}", res_lt),
-                        _ => format!("add {}", res_lt),
-                    }, false),
+                    _ => (
+                        match op {
+                            IrBinOp::Add => format!("add {}", res_lt),
+                            IrBinOp::Sub => format!("sub {}", res_lt),
+                            IrBinOp::Mul => format!("mul {}", res_lt),
+                            IrBinOp::Div => format!("sdiv {}", res_lt),
+                            IrBinOp::Mod => format!("srem {}", res_lt),
+                            IrBinOp::BitAnd => format!("and {}", res_lt),
+                            IrBinOp::BitOr => format!("or {}", res_lt),
+                            IrBinOp::BitXor => format!("xor {}", res_lt),
+                            IrBinOp::Shl => format!("shl {}", res_lt),
+                            IrBinOp::Shr => format!("ashr {}", res_lt),
+                            _ => format!("add {}", res_lt),
+                        },
+                        false,
+                    ),
                 };
                 if needs_type {
-                    out.push_str(&format!("  {} = {} {} {}, {}\n", tmp, op_str, operand_lt, l, r));
+                    out.push_str(&format!(
+                        "  {} = {} {} {}, {}\n",
+                        tmp, op_str, operand_lt, l, r
+                    ));
                 } else {
                     out.push_str(&format!("  {} = {} {}, {}\n", tmp, op_str, l, r));
                 }
@@ -378,17 +492,37 @@ impl LlvmEmitter {
             }
             IrExpr::Field(recv, field, _) => {
                 let recv_str = self.ir_expr_to_llvm(out, var_count, recv);
-                format!("getelementptr inbounds {}, ptr {}, i32 0, i32 {}", self.ir_expr_to_llvm_type(recv), recv_str, field)
+                format!(
+                    "getelementptr inbounds {}, ptr {}, i32 0, i32 {}",
+                    self.ir_expr_to_llvm_type(recv),
+                    recv_str,
+                    field
+                )
             }
             IrExpr::Index(target, indices, _) => {
                 let target_str = self.ir_expr_to_llvm(out, var_count, target);
-                let idx_strs: Vec<String> = indices.iter().map(|i| self.ir_expr_to_llvm(out, var_count, i)).collect();
-                format!("getelementptr inbounds {}, ptr {}, {}", self.ir_expr_to_llvm_type(target), target_str, idx_strs.join(", "))
+                let idx_strs: Vec<String> = indices
+                    .iter()
+                    .map(|i| self.ir_expr_to_llvm(out, var_count, i))
+                    .collect();
+                format!(
+                    "getelementptr inbounds {}, ptr {}, {}",
+                    self.ir_expr_to_llvm_type(target),
+                    target_str,
+                    idx_strs.join(", ")
+                )
             }
             IrExpr::Call(name, args, _) => {
-                let arg_strs: Vec<String> = args.iter().map(|a| {
-                    format!("{} {}", self.ir_expr_to_llvm_type(a), self.ir_expr_to_llvm(out, var_count, a))
-                }).collect();
+                let arg_strs: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            "{} {}",
+                            self.ir_expr_to_llvm_type(a),
+                            self.ir_expr_to_llvm(out, var_count, a)
+                        )
+                    })
+                    .collect();
                 let ret_lt = self.ir_expr_to_llvm_type(expr);
                 if ret_lt == "void" {
                     out.push_str(&format!("  call void @{}({})\n", name, arg_strs.join(", ")));
@@ -396,7 +530,13 @@ impl LlvmEmitter {
                 } else {
                     let tmp = format!("%call.{}", *var_count);
                     *var_count += 1;
-                    out.push_str(&format!("  {} = call {} @{}({})\n", tmp, ret_lt, name, arg_strs.join(", ")));
+                    out.push_str(&format!(
+                        "  {} = call {} @{}({})\n",
+                        tmp,
+                        ret_lt,
+                        name,
+                        arg_strs.join(", ")
+                    ));
                     tmp
                 }
             }
@@ -408,33 +548,120 @@ impl LlvmEmitter {
                 out.push_str(&format!("  {} = load {}, ptr {}\n", tmp, ptr_typ, ptr_str));
                 tmp
             }
+            IrExpr::Borrow(expr, _) => {
+                // Borrow: return the address of the expression
+                self.ir_expr_to_llvm_addr(out, var_count, expr)
+            }
+            IrExpr::Deref(expr) => {
+                // Deref: load from pointer
+                let ptr_str = self.ir_expr_to_llvm(out, var_count, expr);
+                let ptr_typ = self.ir_expr_to_llvm_type(expr);
+                let tmp = format!("%deref.{}", *var_count);
+                *var_count += 1;
+                out.push_str(&format!("  {} = load {}, ptr {}\n", tmp, ptr_typ, ptr_str));
+                tmp
+            }
             IrExpr::Cast(expr, typ) => {
                 let val = self.ir_expr_to_llvm(out, var_count, expr);
                 let from_lt = self.ir_expr_to_llvm_type(expr);
                 let to_lt = self.ir_type_to_llvm(typ);
                 let tmp = format!("%cast.{}", *var_count);
                 *var_count += 1;
-                out.push_str(&format!("  {} = fptosi {} {} to {}\n", tmp, from_lt, val, to_lt));
+                out.push_str(&format!(
+                    "  {} = fptosi {} {} to {}\n",
+                    tmp, from_lt, val, to_lt
+                ));
                 tmp
             }
+            IrExpr::MethodCall(receiver, method, _args, _) => match method.as_str() {
+                "show" | "print" => {
+                    match receiver.as_ref() {
+                        IrExpr::Var(name, _) => {
+                            let n = self.tensor_sizes.get(name).copied().unwrap_or(0);
+                            out.push_str(&format!(
+                                "  call void @ghost_tensor_show(ptr %{}, i32 {})\n",
+                                name, n
+                            ));
+                        }
+                        _ => {
+                            let r = self.ir_expr_to_llvm(out, var_count, receiver);
+                            out.push_str(&format!(
+                                "  call void @ghost_tensor_show(ptr {}, i32 0)\n",
+                                r
+                            ));
+                        }
+                    }
+                    String::new()
+                }
+                _ => {
+                    let _r = self.ir_expr_to_llvm(out, var_count, receiver);
+                    "0".to_string()
+                }
+            },
             _ => "0".to_string(),
         }
     }
 
-    fn ir_expr_to_llvm_addr(&mut self, out: &mut String, var_count: &mut usize, expr: &IrExpr) -> String {
+    fn ir_expr_to_llvm_addr(
+        &mut self,
+        out: &mut String,
+        var_count: &mut usize,
+        expr: &IrExpr,
+    ) -> String {
         match expr {
-            IrExpr::Var(name, _) => format!("%{}", name),
+            IrExpr::Var(name, _) => {
+                if let Some(global_name) = self.global_vars.get(name) {
+                    format!("@{}", global_name)
+                } else {
+                    format!("%{}", name)
+                }
+            }
             IrExpr::Field(recv, field, _) => {
-                format!("getelementptr inbounds {}, ptr {}, i32 0, i32 {}",
-                    self.ir_expr_to_llvm_type(recv), self.ir_expr_to_llvm_addr(out, var_count, recv), field)
+                format!(
+                    "getelementptr inbounds {}, ptr {}, i32 0, i32 {}",
+                    self.ir_expr_to_llvm_type(recv),
+                    self.ir_expr_to_llvm_addr(out, var_count, recv),
+                    field
+                )
             }
             IrExpr::Index(target, indices, _) => {
-                let idx_strs: Vec<String> = indices.iter().map(|i| self.ir_expr_to_llvm(out, var_count, i)).collect();
-                format!("getelementptr inbounds {}, ptr {}, {}",
-                    self.ir_expr_to_llvm_type(target), self.ir_expr_to_llvm_addr(out, var_count, target), idx_strs.join(", "))
+                let idx_strs: Vec<String> = indices
+                    .iter()
+                    .map(|i| self.ir_expr_to_llvm(out, var_count, i))
+                    .collect();
+                format!(
+                    "getelementptr inbounds {}, ptr {}, {}",
+                    self.ir_expr_to_llvm_type(target),
+                    self.ir_expr_to_llvm_addr(out, var_count, target),
+                    idx_strs.join(", ")
+                )
             }
             IrExpr::Load(ptr) => self.ir_expr_to_llvm(out, var_count, ptr),
+            IrExpr::Deref(ptr) => self.ir_expr_to_llvm(out, var_count, ptr),
             e => self.ir_expr_to_llvm(out, var_count, e),
+        }
+    }
+
+    fn tensor_target_addr(
+        &mut self,
+        out: &mut String,
+        var_count: &mut usize,
+        target: &IrExpr,
+    ) -> (String, usize) {
+        match target {
+            IrExpr::Var(name, _) => {
+                if let Some(&n) = self.tensor_sizes.get(name) {
+                    let addr = self.ir_expr_to_llvm_addr(out, var_count, target);
+                    (format!("ptr {}", addr), n)
+                } else {
+                    let t = self.ir_expr_to_llvm(out, var_count, target);
+                    (format!("ptr {}", t), 0)
+                }
+            }
+            _ => {
+                let t = self.ir_expr_to_llvm(out, var_count, target);
+                (format!("ptr {}", t), 0)
+            }
         }
     }
 
@@ -445,12 +672,10 @@ impl LlvmEmitter {
             IrExpr::ConstBool(_) => "i1".to_string(),
             IrExpr::ConstString(_) => "ptr".to_string(),
             IrExpr::Var(_, t) => self.ir_type_to_llvm(t),
-            IrExpr::Binary(_, _, _, t) => {
-                match t {
-                    IrType::Bool => "i1".to_string(),
-                    t => self.ir_type_to_llvm(t),
-                }
-            }
+            IrExpr::Binary(_, _, _, t) => match t {
+                IrType::Bool => "i1".to_string(),
+                t => self.ir_type_to_llvm(t),
+            },
             IrExpr::Unary(_, _, t) => self.ir_type_to_llvm(t),
             IrExpr::Call(_, _, t) => self.ir_type_to_llvm(t),
             IrExpr::Field(_, _, t) => self.ir_type_to_llvm(t),
@@ -458,6 +683,11 @@ impl LlvmEmitter {
             IrExpr::Load(_) => "i32".to_string(),
             IrExpr::Cast(_, t) => self.ir_type_to_llvm(t),
             IrExpr::AddrOf(_) => "ptr".to_string(),
+            IrExpr::Borrow(_, _) => "ptr".to_string(),
+            IrExpr::Deref(e) => {
+                let t = self.ir_expr_to_llvm_type(e);
+                t
+            }
             _ => "i32".to_string(),
         }
     }
@@ -480,10 +710,22 @@ pub fn emit(module: &IrModule, target: &Target) -> String {
     out.push_str("declare i32 @random_int(...)\n");
     out.push_str("declare i32 @tensor(...)\n");
     out.push_str("declare i32 @millis(...)\n");
+    out.push_str("declare i32 @gpio_mode(...)\n");
+    out.push_str("declare i32 @gpio_write(...)\n");
+    out.push_str("declare i32 @gpio_read(...)\n");
+    out.push_str("declare i32 @i2c_init(...)\n");
+    out.push_str("declare i32 @i2c_write(...)\n");
+    out.push_str("declare i32 @i2c_read(...)\n");
+    out.push_str("declare i32 @spi_init(...)\n");
+    out.push_str("declare i32 @spi_transfer(...)\n");
+    out.push_str("declare i32 @uart_init(...)\n");
+    out.push_str("declare i32 @uart_write(...)\n");
+    out.push_str("declare i32 @uart_read(...)\n");
     out.push_str("declare void @ghost_wait_ms(i64)\n");
     out.push_str("declare void @ghost_reward(ptr, i32, float)\n");
     out.push_str("declare void @ghost_punish(ptr, i32, float)\n");
     out.push_str("declare void @ghost_mutate_lifecycle(ptr, i32, float)\n");
+    out.push_str("declare void @ghost_tensor_show(ptr, i32)\n");
     out.push_str("\n");
 
     emitter.emit_string_globals(&mut out);

@@ -2,6 +2,7 @@
 .cpu cortex-m4
 .fpu softvfp
 .thumb
+.arch armv7e-m
 
 .global  _estack
 .global  Reset_Handler

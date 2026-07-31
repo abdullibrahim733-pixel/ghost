@@ -27,18 +27,27 @@
 
 ## Introduction
 
-Ghost is a domain-specific language for **embedded edge AI** development. It targets microcontrollers (STM32F4, ESP32-S3) and provides:
+Ghost is a domain-specific language for **embedded edge AI** development. It targets microcontrollers (STM32F4, ESP32-C3) and provides:
 
 - **Python-like syntax** with indentation-based blocks
 - **Static typing** with hardware-aware types (`Pin<Port, Mode>`, `tensor<T, Shape>`)
 - **Built-in plasticity** — on-device reinforcement learning via `reward`, `punish`, and `mutate_lifecycle` statements
 - **Async task model** for concurrent sensor pipelines
-- **Compiles to native code** via LLVM (ARM Thumb-2, Xtensa)
+- **Compiles to native code** via LLVM (ARM Thumb-2, RISC-V)
 - **Host VM** for testing on your development machine without hardware
 
 ### Design Philosophy
 
 Ghost treats hardware peripherals as **first-class language constructs**, not library calls. Pin configurations, clock settings, and memory regions are expressed in the type system, catching configuration errors at compile time rather than at runtime with a logic analyzer.
+
+### Strategic Pillars (Ghost 2.0)
+
+| Pillar | Focus |
+|--------|-------|
+| **Deterministic Intelligence** | First-class RL semantics, predictable execution, compile-time guarantees |
+| **Hardware Awareness** | Peripheral-safe APIs, memory-region awareness, real-time scheduling |
+| **Edge AI** | Native tensors, quantization, efficient inference, model import/export |
+| **Verification** | WCET analysis, stack analysis, power estimation, peripheral validation, concurrency checks |
 
 ---
 
@@ -589,23 +598,24 @@ Run: `ghc run examples/learner.ghost`
 
 ---
 
-## Project Status (v0.1 Alpha)
+## Project Status — Ghost 2.0 Roadmap
 
-### Working
-- Full compilation pipeline (parse → type-check → IR → codegen)
-- Host VM interpreter with all builtins
-- C and LLVM IR codegen backends
-- All 4 example programs run correctly
-- CLI with all subcommands
+Development is organized around four strategic pillars:
 
-### In Development (Phase 1)
-- Real binary output via LLVM `llc`
-- STM32F411 startup code and linker script
-- Flash writer via OpenOCD
+### Deterministic Intelligence
+- **Working:** `reward`, `punish`, `mutate_lifecycle` in VM and codegen
+- **In progress:** Bounded iteration, compile-time loop bound analysis
+- **Planned:** Formal WCET guarantees for RL update loops
 
-### Planned
-- Safety analysis: WCET, stack depth, race detection, power analysis
-- Hardware HAL: GPIO, I2C, SPI, UART, timers, ADC
-- Quantization engine for INT8/INT4 inference
-- Model import from TFLite/ONNX
-- Package manager and SVD-driven chip models
+### Hardware Awareness
+- **Working:** STM32F411 full pipeline (binary output, flash)
+- **Experimental:** ESP32-C3 (RISC-V codegen, linker pipeline)
+- **Blocked:** ESP32 / ESP32-S3 (Xtensa — needs Espressif LLVM fork)
+- **Planned:** Peripheral-safe HAL (GPIO, I2C, SPI, UART, timers, ADC), real-time task scheduling, SVD-driven chip models
+
+### Edge AI
+- **Working:** `tensor<T, N>` type with dynamic shape, host-side training loop in VM
+- **Planned:** INT8/INT4 quantization engine, TFLite model import, ONNX model import, flash-deployed inference
+
+### Verification
+- **Planned:** Static timing analysis (WCET), stack depth analysis, power estimation, peripheral validation, concurrency race detection

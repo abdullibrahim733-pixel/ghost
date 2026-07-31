@@ -1,0 +1,9 @@
+async task main()
+    gpio_mode(2, 1)
+    println("Blinking ESP32 LED on GPIO2...")
+
+    loop
+        gpio_write(2, 1)
+        wait 500
+        gpio_write(2, 0)
+        wait 500
