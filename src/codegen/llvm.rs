@@ -622,6 +622,15 @@ impl LlvmEmitter {
                 // Each argument goes to the console function for its type.
                 let args = if matches!(name.as_str(), "print" | "println") {
                     for (arg, source) in arg_strs.iter().zip(args) {
+                        if let IrExpr::Var(name, _) = source {
+                            if let Some(n) = self.tensor_sizes.get(name) {
+                                out.push_str(&format!(
+                                    "  call void @ghost_print_tensor(ptr %{name}, i32 {n})\n"
+                                ));
+                                continue;
+                            }
+                        }
+                        // Only tensors have a type with spaces in it.
                         let (typ, value) = arg.split_once(' ').unwrap();
                         let unsigned = is_unsigned(source);
                         let (function, to) = match typ {
@@ -868,6 +877,7 @@ pub fn emit(module: &IrModule, target: &Target) -> String {
     out.push_str("declare void @ghost_print_i64(i64)\n");
     out.push_str("declare void @ghost_print_u64(i64)\n");
     out.push_str("declare void @ghost_print_float(float)\n");
+    out.push_str("declare void @ghost_print_tensor(ptr, i32)\n");
     out.push_str("\n");
 
     emitter.emit_string_globals(&mut out);

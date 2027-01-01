@@ -1,0 +1,6 @@
+# check-backends.sh compares the output of both backends.
+async task main()
+    let t = tensor(3)
+    reward t by 500.0
+    println("t = ", t, " end ", 7)
+    t.show()

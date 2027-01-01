@@ -10,7 +10,6 @@ fn main() {
         let object = out.join(format!("{name}.o"));
         run(Command::new(&cc)
             .args(["-std=c11", "-O2", "-fPIC", "-c"])
-            .arg("-DGHOST_BRAIN_STORAGE=_Thread_local")
             .arg(format!("runtime/learn/{name}.c"))
             .arg("-o")
             .arg(&object));

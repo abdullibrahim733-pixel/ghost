@@ -22,6 +22,7 @@ void ghost_print_int(int v);
 void ghost_print_i64(int64_t v);
 void ghost_print_u64(uint64_t v);
 void ghost_print_float(float v);
+void ghost_print_tensor(const float *data, int len);
 #define ghost_print(v) _Generic((v), \
     char *: ghost_print_str, const char *: ghost_print_str, \
     float: ghost_print_float, double: ghost_print_float, \

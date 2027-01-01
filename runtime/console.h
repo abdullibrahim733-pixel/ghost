@@ -52,7 +52,7 @@ void ghost_print_float(float v) {
 int print(void) { return 0; }
 int println(void) { ghost_print_str("\n"); return 0; }
 
-void ghost_tensor_show(float *data, int len) {
+void ghost_print_tensor(const float *data, int len) {
     ghost_print_str("Tensor[");
     ghost_print_int(len);
     ghost_print_str("]: [");
@@ -60,7 +60,12 @@ void ghost_tensor_show(float *data, int len) {
         if (i) ghost_print_str(", ");
         ghost_print_float(data[i]);
     }
-    ghost_print_str("]\n");
+    ghost_print_str("]");
+}
+
+void ghost_tensor_show(float *data, int len) {
+    ghost_print_tensor(data, len);
+    ghost_print_str("\n");
 }
 
 /* xorshift32. The same sequence on every boot, so runs are repeatable. */

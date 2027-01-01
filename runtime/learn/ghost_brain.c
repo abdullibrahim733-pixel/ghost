@@ -1,47 +1,56 @@
 #include "ghost_brain.h"
 #include "ghost_learn.h"
 
-/* The host VM defines this as _Thread_local, so programs running on different
- * threads do not share a learner. */
-#ifndef GHOST_BRAIN_STORAGE
-#define GHOST_BRAIN_STORAGE
-#endif
+struct ghost_brain {
+    ghost_learner learner;
+    int16_t samples[GHOST_MAX_WINDOW];
+    uint32_t filled, window;
+};
 
-static GHOST_BRAIN_STORAGE ghost_learner learner;
-static GHOST_BRAIN_STORAGE int16_t window_buffer[GHOST_MAX_WINDOW];
-static GHOST_BRAIN_STORAGE uint32_t filled, window_size;
+unsigned ghost_brain_size(void) { return sizeof(ghost_brain); }
 
-int brain_init(int window, int actions) {
-    filled = window_size = 0;
+int ghost_brain_init(ghost_brain *b, int window, int actions) {
+    b->filled = b->window = 0;
     if (window < 0 || window > (int)GHOST_MAX_WINDOW || actions < 0 ||
         actions > (int)GHOST_MAX_ACTIONS) {
-        ghost_learn_init(&learner, 0); /* leave it unusable */
+        ghost_learn_init(&b->learner, 0); /* leave it unusable */
         return GHOST_ERR_ARG;
     }
     const ghost_config config = {(uint16_t)window, (uint8_t)actions,
                                  0.1f, 0.1f, 0.0f, 1};
-    int status = ghost_learn_init(&learner, &config);
-    if (status == GHOST_OK) window_size = (uint32_t)window;
+    int status = ghost_learn_init(&b->learner, &config);
+    if (status == GHOST_OK) b->window = (uint32_t)window;
     return status;
 }
 
-int brain_sample(int value) {
-    if (!window_size || filled == window_size) return GHOST_ERR_STATE;
+int ghost_brain_sample(ghost_brain *b, int value) {
+    if (!b->window || b->filled == b->window) return GHOST_ERR_STATE;
     if (value < INT16_MIN || value > INT16_MAX) return GHOST_ERR_VALUE;
-    window_buffer[filled++] = (int16_t)value;
-    return filled == window_size;
+    b->samples[b->filled++] = (int16_t)value;
+    return b->filled == b->window;
 }
 
-static int decide(int (*fn)(ghost_learner *, const int16_t *)) {
-    if (!window_size || filled != window_size) return GHOST_ERR_STATE;
-    filled = 0;
-    return fn(&learner, window_buffer);
+static int decide(ghost_brain *b, int (*fn)(ghost_learner *, const int16_t *)) {
+    if (!b->window || b->filled != b->window) return GHOST_ERR_STATE;
+    b->filled = 0;
+    return fn(&b->learner, b->samples);
 }
 
-int brain_act(void) { return decide(ghost_learn_act); }
-int brain_predict(void) { return decide(ghost_learn_predict); }
+int ghost_brain_act(ghost_brain *b) { return decide(b, ghost_learn_act); }
+int ghost_brain_predict(ghost_brain *b) { return decide(b, ghost_learn_predict); }
 
-int brain_reward(int percent) {
+int ghost_brain_reward(ghost_brain *b, int percent) {
     if (percent < -100 || percent > 100) return GHOST_ERR_VALUE;
-    return ghost_learn_reward(&learner, (float)percent / 100.0f);
+    return ghost_learn_reward(&b->learner, (float)percent / 100.0f);
 }
+
+/* The one learner of a program on a board. */
+static ghost_brain program;
+
+int brain_init(int window, int actions) {
+    return ghost_brain_init(&program, window, actions);
+}
+int brain_sample(int value) { return ghost_brain_sample(&program, value); }
+int brain_act(void) { return ghost_brain_act(&program); }
+int brain_predict(void) { return ghost_brain_predict(&program); }
+int brain_reward(int percent) { return ghost_brain_reward(&program, percent); }

@@ -216,3 +216,30 @@ fn each_run_starts_without_a_learner() {
     run(train, "main", false).unwrap();
     assert_eq!(run(act, "main", false).unwrap().plasticity_steps, 1);
 }
+
+#[test]
+fn creating_a_second_vm_keeps_the_first_learner() {
+    let src = r#"async task train()
+    brain_init(8, 2)
+    changeable full = 0
+    loop
+        if full == 1
+            break
+        full = brain_sample(5)
+
+async task decide()
+    let w = tensor(3)
+    if brain_act() >= 0
+        reward w by 1.0
+"#;
+    let module = compile_full(src, "train", "stm32f411").unwrap().ir_module;
+    let mut first = ghc::vm::Vm::new();
+    first.load_module(&module);
+    first.run("train");
+    let mut second = ghc::vm::Vm::new();
+    second.load_module(&module);
+    second.run("decide");
+    first.run("decide");
+    assert_eq!(second.get_plasticity_step(), 0);
+    assert_eq!(first.get_plasticity_step(), 1);
+}

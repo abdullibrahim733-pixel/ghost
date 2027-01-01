@@ -80,6 +80,14 @@ backends_agree() {
     printf -- '-5 200 -300 60000 -7 4000000000 -5000000000 -0.500000\r\n-4\r\n' > "$work/print.txt"
     "$work/print-c" | cmp - "$work/print.txt"
     "$work/print-llvm" | cmp - "$work/print.txt"
+    "$compiler" c tests/print_tensor.ghost | sed 's/void main()/void ghost_main()/' > "$work/tensor.c"
+    cc -std=gnu11 -I runtime/esp32s3 "$work/tensor.c" tests/host_board.c "${learn[@]}" -o "$work/tensor-c"
+    "$compiler" llvm tests/print_tensor.ghost | sed 's/@main(/@ghost_main(/' > "$work/tensor.ll"
+    clang -Wno-override-module "$work/tensor.ll" tests/host_board.c "${learn[@]}" -o "$work/tensor-llvm"
+    values='Tensor[3]: [0.500000, 0.500000, 0.500000]'
+    printf -- "t = $values end 7\r\n$values\r\n" > "$work/tensor.txt"
+    "$work/tensor-c" | cmp - "$work/tensor.txt"
+    "$work/tensor-llvm" | cmp - "$work/tensor.txt"
     "$compiler" run tests/print_types.ghost > "$work/print-vm.txt"
     head -2 "$work/print-vm.txt" | cmp - <(tr -d '\r' < "$work/print.txt")
     echo "C backend, LLVM backend and VM agree"
