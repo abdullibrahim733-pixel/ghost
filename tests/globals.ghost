@@ -1,0 +1,20 @@
+# check-backends.sh compares the output of both backends and the VM.
+changeable level = 100
+
+async task show(level: i32)
+    println("param ", level)
+
+async task raise()
+    level = level + 1
+
+async task main()
+    if level == 100
+        let level = 5
+        println("inner ", level)
+    println("global ", level)
+    raise()
+    show(7)
+    println("global ", level)
+    let level = 9
+    raise()
+    println("local ", level)

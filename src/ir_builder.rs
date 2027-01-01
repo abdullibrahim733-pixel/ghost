@@ -106,25 +106,22 @@ impl IrBuilder {
     }
 
     fn lower_task(&mut self, name: &Ident, params: &[Param], body: &[Stmt]) -> IrFunction {
-        let mut ir_params = Vec::new();
-        for p in params {
-            let typ = self.resolve_ast_type(p.typ.as_ref());
-            ir_params.push(IrParam {
-                name: p.name.name.clone(),
-                typ,
-                memory_region: p.region.clone(),
-            });
-        }
-
         self.loop_labels.clear();
         self.loop_count = 0;
         self.locals.clear();
         self.names.clear();
         self.declared.clear();
-        for p in &ir_params {
-            self.declared.insert(p.name.clone());
-            self.locals.insert(p.name.clone(), p.typ.clone());
+        let mut ir_params = Vec::new();
+        for p in params {
+            let typ = self.resolve_ast_type(p.typ.as_ref());
+            self.locals.insert(p.name.name.clone(), typ.clone());
+            ir_params.push(IrParam {
+                name: self.declare(&p.name.name),
+                typ,
+                memory_region: p.region.clone(),
+            });
         }
+
         let ir_body = self.lower_stmts(body);
 
         IrFunction {
@@ -189,14 +186,10 @@ impl IrBuilder {
     /// Lower a nested block. A variable declared inside hides an outer one of the
     /// same name only until the block ends.
     fn lower_block(&mut self, stmts: &[Stmt]) -> Vec<IrStmt> {
-        let names: Vec<_> = (self.locals.iter())
-            .map(|(name, typ)| (name.clone(), typ.clone(), self.ir_name(name)))
-            .collect();
+        let (locals, names) = (self.locals.clone(), self.names.clone());
         let body = self.lower_stmts(stmts);
-        for (name, typ, ir_name) in names {
-            self.locals.insert(name.clone(), typ);
-            self.names.insert(name, ir_name);
-        }
+        self.locals = locals;
+        self.names = names;
         body
     }
 
@@ -204,14 +197,14 @@ impl IrBuilder {
         self.names.get(name).cloned().unwrap_or(name.to_string())
     }
 
-    /// Declare a variable and return its IR name: `t`, or `t_2` if `t` is taken.
+    /// Declare a variable and return its IR name: `t`, or `t_2` if `t` is taken,
+    /// also by a global or a task.
     fn declare(&mut self, name: &str) -> String {
         let mut ir_name = name.to_string();
         let mut n = 1;
         while self.declared.contains(&ir_name)
-            || (n > 1
-                && (self.symbols.globals.contains_key(&ir_name)
-                    || self.symbols.tasks.contains_key(&ir_name)))
+            || self.symbols.globals.contains_key(&ir_name)
+            || self.symbols.tasks.contains_key(&ir_name)
         {
             n += 1;
             ir_name = format!("{name}_{n}");

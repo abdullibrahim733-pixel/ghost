@@ -107,6 +107,15 @@ backends_agree() {
     "$work/elif-llvm" | cmp - "$work/elif.txt"
     "$compiler" run tests/elif.ghost > "$work/elif-vm.txt"
     head -7 "$work/elif-vm.txt" | cmp - <(tr -d '\r' < "$work/elif.txt")
+    "$compiler" c tests/globals.ghost | sed 's/void main()/void ghost_main()/' > "$work/globals.c"
+    cc -std=gnu11 -I runtime/esp32s3 "$work/globals.c" tests/host_board.c "${learn[@]}" -o "$work/globals-c"
+    "$compiler" llvm tests/globals.ghost | sed 's/@main(/@ghost_main(/' > "$work/globals.ll"
+    clang -Wno-override-module "$work/globals.ll" tests/host_board.c "${learn[@]}" -o "$work/globals-llvm"
+    printf '%s\r\n' 'inner 5' 'global 100' 'param 7' 'global 101' 'local 9' > "$work/globals.txt"
+    "$work/globals-c" | cmp - "$work/globals.txt"
+    "$work/globals-llvm" | cmp - "$work/globals.txt"
+    "$compiler" run tests/globals.ghost > "$work/globals-vm.txt"
+    head -5 "$work/globals-vm.txt" | cmp - <(tr -d '\r' < "$work/globals.txt")
     "$compiler" run tests/print_types.ghost > "$work/print-vm.txt"
     head -2 "$work/print-vm.txt" | cmp - <(tr -d '\r' < "$work/print.txt")
     echo "C backend, LLVM backend and VM agree"
