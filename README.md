@@ -72,7 +72,7 @@ async task main()
 
 Run the [test version](tests/learning.ghost) with `cargo run -- run tests/learning.ghost --entry train`. The first display shows `[0.25, 0.25, 0.25]`. The second shows `[0.0, 0.01, 0.02]`.
 
-- `tensor(n)` allocates a zeroed vector. Use a literal length from 1 to 32,768. On boards each element occupies four bytes. Leave room for the rest of the stack and runtime.
+- `tensor(n)` allocates a zeroed vector. Write it as `let name = tensor(n)`: a tensor cannot be copied, assigned, passed to a task or used in arithmetic. Use a literal length from 1 to 32,768. On boards each element occupies four bytes. Leave room for the rest of the stack and runtime.
 - `reward` adds `0.001 × amount` to every weight. `punish` subtracts the same quantity.
 - `mutate_lifecycle` resets weights whose magnitude is strictly below the threshold. Element `i` resets to `(i % 100) / 100`.
 

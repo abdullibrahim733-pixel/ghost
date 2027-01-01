@@ -243,3 +243,37 @@ async task decide()
     assert_eq!(second.get_plasticity_step(), 0);
     assert_eq!(first.get_plasticity_step(), 1);
 }
+
+fn front_end_errors(src: &str) -> String {
+    match compile_full(src, "main", "esp32s3") {
+        Ok(_) => String::new(),
+        Err(errors) => errors.join("\n"),
+    }
+}
+
+#[test]
+fn tasks_cannot_replace_built_in_functions() {
+    for name in ["brain_act", "millis"] {
+        let src =
+            format!("async task {name}()\n    println(1)\n\nasync task main()\n    {name}()\n");
+        assert!(front_end_errors(&src).contains("is a built-in function"));
+    }
+}
+
+#[test]
+fn tensor_uses_the_boards_cannot_run_are_rejected() {
+    for line in [
+        "println(tensor(3))",
+        "let b = a",
+        "a = 5",
+        "let b = a + 1",
+        "brain_sample(a)",
+    ] {
+        let src = format!("async task main()\n    let a = tensor(3)\n    {line}\n");
+        assert!(front_end_errors(&src).contains("tensor"), "{line}");
+    }
+    // A number that reuses the name is fine, and only inside its block.
+    let src = "async task main()\n    let a = tensor(3)\n    loop\n        let a = 1\n        let b = a + 1\n        break\n";
+    assert_eq!(front_end_errors(src), "");
+    assert!(front_end_errors(&format!("{src}    let c = a\n")).contains("tensor 'a'"));
+}

@@ -88,6 +88,16 @@ backends_agree() {
     printf -- "t = $values end 7\r\n$values\r\n" > "$work/tensor.txt"
     "$work/tensor-c" | cmp - "$work/tensor.txt"
     "$work/tensor-llvm" | cmp - "$work/tensor.txt"
+    "$compiler" c tests/scopes.ghost | sed 's/void main()/void ghost_main()/' > "$work/scopes.c"
+    cc -std=gnu11 -I runtime/esp32s3 "$work/scopes.c" tests/host_board.c "${learn[@]}" -o "$work/scopes-c"
+    "$compiler" llvm tests/scopes.ghost | sed 's/@main(/@ghost_main(/' > "$work/scopes.ll"
+    clang -Wno-override-module "$work/scopes.ll" tests/host_board.c "${learn[@]}" -o "$work/scopes-llvm"
+    printf 'number 5\r\ntext\r\n9\r\nTensor[3]: [0.000000, 0.000000, 0.000000]\r\n42\r\n7\r\n' > "$work/scopes.txt"
+    "$work/scopes-c" | cmp - "$work/scopes.txt"
+    "$work/scopes-llvm" | cmp - "$work/scopes.txt"
+    "$compiler" run tests/scopes.ghost > "$work/scopes-vm.txt"
+    # The VM formats tensors differently.
+    head -6 "$work/scopes-vm.txt" | grep -v Tensor | cmp - <(grep -v Tensor "$work/scopes.txt" | tr -d '\r')
     "$compiler" run tests/print_types.ghost > "$work/print-vm.txt"
     head -2 "$work/print-vm.txt" | cmp - <(tr -d '\r' < "$work/print.txt")
     echo "C backend, LLVM backend and VM agree"
