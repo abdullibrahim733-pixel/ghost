@@ -1,12 +1,16 @@
 use crate::ast::*;
 use crate::ir::*;
 use crate::typecheck::{builtins_map, BuiltinInfo, SymbolTable};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct IrBuilder {
     symbols: SymbolTable,
     builtins: HashMap<&'static str, BuiltinInfo>,
     locals: HashMap<String, IrType>,
+    /// Source name to the name used in the IR, for the variables in scope.
+    names: HashMap<String, String>,
+    /// Every IR name declared in the current task. The backends need them unique.
+    declared: HashSet<String>,
     loop_labels: Vec<String>,
     loop_count: usize,
     arena_vars: HashMap<String, Vec<String>>,
@@ -18,6 +22,8 @@ impl IrBuilder {
             symbols,
             builtins: builtins_map(),
             locals: HashMap::new(),
+            names: HashMap::new(),
+            declared: HashSet::new(),
             loop_labels: Vec::new(),
             loop_count: 0,
             arena_vars: HashMap::new(),
@@ -100,22 +106,22 @@ impl IrBuilder {
     }
 
     fn lower_task(&mut self, name: &Ident, params: &[Param], body: &[Stmt]) -> IrFunction {
+        self.loop_labels.clear();
+        self.loop_count = 0;
+        self.locals.clear();
+        self.names.clear();
+        self.declared.clear();
         let mut ir_params = Vec::new();
         for p in params {
             let typ = self.resolve_ast_type(p.typ.as_ref());
+            self.locals.insert(p.name.name.clone(), typ.clone());
             ir_params.push(IrParam {
-                name: p.name.name.clone(),
+                name: self.declare(&p.name.name),
                 typ,
                 memory_region: p.region.clone(),
             });
         }
 
-        self.loop_labels.clear();
-        self.loop_count = 0;
-        self.locals.clear();
-        for p in &ir_params {
-            self.locals.insert(p.name.clone(), p.typ.clone());
-        }
         let ir_body = self.lower_stmts(body);
 
         IrFunction {
@@ -177,6 +183,37 @@ impl IrBuilder {
         stmts.iter().filter_map(|s| self.lower_stmt(s)).collect()
     }
 
+    /// Lower a nested block. A variable declared inside hides an outer one of the
+    /// same name only until the block ends.
+    fn lower_block(&mut self, stmts: &[Stmt]) -> Vec<IrStmt> {
+        let (locals, names) = (self.locals.clone(), self.names.clone());
+        let body = self.lower_stmts(stmts);
+        self.locals = locals;
+        self.names = names;
+        body
+    }
+
+    fn ir_name(&self, name: &str) -> String {
+        self.names.get(name).cloned().unwrap_or(name.to_string())
+    }
+
+    /// Declare a variable and return its IR name: `t`, or `t_2` if `t` is taken,
+    /// also by a global or a task.
+    fn declare(&mut self, name: &str) -> String {
+        let mut ir_name = name.to_string();
+        let mut n = 1;
+        while self.declared.contains(&ir_name)
+            || self.symbols.globals.contains_key(&ir_name)
+            || self.symbols.tasks.contains_key(&ir_name)
+        {
+            n += 1;
+            ir_name = format!("{name}_{n}");
+        }
+        self.declared.insert(ir_name.clone());
+        self.names.insert(name.to_string(), ir_name.clone());
+        ir_name
+    }
+
     fn lower_stmt(&mut self, stmt: &Stmt) -> Option<IrStmt> {
         Some(match stmt {
             Stmt::Let {
@@ -188,7 +225,7 @@ impl IrBuilder {
                 plastic,
                 ..
             } => {
-                let ir_typ = if let Some(t) = typ {
+                let mut ir_typ = if let Some(t) = typ {
                     self.resolve_ast_type(Some(t))
                 } else if let Some(init_expr) = init {
                     self.infer_expr_type(Some(init_expr.as_ref()))
@@ -196,9 +233,14 @@ impl IrBuilder {
                     IrType::Infer
                 };
                 let ir_init = init.as_ref().map(|e| self.lower_expr(e.as_ref()));
+                // Literals and names are settled above. Take the type of anything
+                // else, such as `x * 0.5`, from the lowered expression.
+                if let (IrType::Infer, Some(value)) = (&ir_typ, &ir_init) {
+                    ir_typ = self.expr_type(value);
+                }
                 self.locals.insert(name.name.clone(), ir_typ.clone());
                 IrStmt::VarDecl(
-                    name.name.clone(),
+                    self.declare(&name.name),
                     ir_typ,
                     ir_init,
                     *mutable,
@@ -255,27 +297,30 @@ impl IrBuilder {
                 else_,
                 ..
             } => {
-                let mut body = self.lower_stmts(then);
-                for (e_cond, e_body) in elifs {
-                    let e_ir_cond = self.lower_expr(&e_cond);
-                    let e_ir_body = self.lower_stmts(e_body);
-                    body.push(IrStmt::If(e_ir_cond, e_ir_body, Vec::new()));
-                }
-                let else_body = else_
+                let first = (self.lower_expr(cond.as_ref()), self.lower_block(then));
+                let rest: Vec<_> = elifs
+                    .iter()
+                    .map(|(cond, body)| (self.lower_expr(cond), self.lower_block(body)))
+                    .collect();
+                let mut else_body = else_
                     .as_ref()
-                    .map(|e| self.lower_stmts(e))
+                    .map(|e| self.lower_block(e))
                     .unwrap_or_default();
-                IrStmt::If(self.lower_expr(cond.as_ref()), body, else_body)
+                // Each `elif` is an `if` inside the `else` of the one before it.
+                for (cond, body) in rest.into_iter().rev() {
+                    else_body = vec![IrStmt::If(cond, body, else_body)];
+                }
+                IrStmt::If(first.0, first.1, else_body)
             }
             Stmt::Loop { body, .. } => {
                 let label = format!("loop_{}", self.loop_count);
                 self.loop_count += 1;
                 self.loop_labels.push(label.clone());
-                let ir_body = self.lower_stmts(body);
+                let ir_body = self.lower_block(body);
                 self.loop_labels.pop();
                 IrStmt::Loop(label, ir_body)
             }
-            Stmt::Block { stmts, .. } => IrStmt::Block(self.lower_stmts(stmts)),
+            Stmt::Block { stmts, .. } => IrStmt::Block(self.lower_block(stmts)),
             Stmt::Break(..) => IrStmt::Break(self.loop_labels.last().cloned()),
             Stmt::Continue(..) => IrStmt::Continue(self.loop_labels.last().cloned()),
             Stmt::Return { value, .. } => {
@@ -302,7 +347,7 @@ impl IrBuilder {
             Expr::StringLit(s, _) => IrExpr::ConstString(s.clone()),
             Expr::BoolLit(b, _) => IrExpr::ConstBool(*b),
             Expr::Ident(ident) => IrExpr::Var(
-                ident.name.clone(),
+                self.ir_name(&ident.name),
                 self.resolve_name_type(&ident.name).unwrap_or(IrType::Infer),
             ),
             Expr::BinOp {
@@ -315,8 +360,15 @@ impl IrBuilder {
                 IrExpr::Binary(ir_op, Box::new(l), Box::new(r), typ)
             }
             Expr::UnOp { op, expr, .. } => {
-                let e = self.lower_expr(expr.as_ref());
-                IrExpr::Unary(self.lower_unop(op), Box::new(e), IrType::Infer)
+                let e = match self.lower_expr(expr.as_ref()) {
+                    // Literals are i32 by default, which would cut this one.
+                    IrExpr::ConstInt(n, _) if n > i32::MAX as i64 => {
+                        IrExpr::ConstInt(n, IrType::I64)
+                    }
+                    e => e,
+                };
+                let typ = self.expr_type(&e);
+                IrExpr::Unary(self.lower_unop(op), Box::new(e), typ)
             }
             Expr::Call { callee, args, .. } => {
                 if let Expr::FieldAccess {

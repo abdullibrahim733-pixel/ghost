@@ -1,0 +1,24 @@
+# check-backends.sh compares the output of both backends and the VM.
+async task main()
+    changeable n = 0
+    loop
+        if n == 0
+            println("if")
+        elif n == 1
+            println("first elif")
+        elif n < 3
+            let n = "second elif"
+            println(n)
+        else
+            println("else ", n)
+        # No else. The first match wins, although both conditions hold for 0.
+        if n < 1
+            println("low")
+        elif n < 2
+            println("middle")
+        if n == 9
+            println("wrong")
+        elif n == 3
+            break
+        n = n + 1
+    println("end ", n)

@@ -1039,9 +1039,11 @@ impl Parser {
                 let ident = self.expect_ident()?;
                 // Check for generic type args: Foo<A, B>
                 if self.peek_kind() == Some(&TokenKind::Less) {
+                    let less = self.pos;
                     if let Ok(generic_expr) = self.try_parse_generic(ident.clone(), start) {
                         return self.parse_postfix(generic_expr, start);
                     }
+                    self.pos = less; // not a generic: `a < b` is a comparison
                 }
                 self.parse_postfix(Expr::Ident(ident), start)
             }

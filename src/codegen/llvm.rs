@@ -279,7 +279,7 @@ impl LlvmEmitter {
                         global_name, lt, section, align
                     ));
                     if let Some(init_expr) = init {
-                        let val = self.ir_expr_to_llvm(out, var_count, init_expr);
+                        let val = self.ir_expr_as(out, var_count, init_expr, &lt);
                         out.push_str(&format!("  store {} {}, ptr @{}\n", lt, val, global_name));
                     }
                     return;
@@ -306,19 +306,18 @@ impl LlvmEmitter {
                     typ.size_of().max(1)
                 ));
                 if let Some(init_expr) = init {
-                    let val = self.ir_expr_to_llvm(out, var_count, init_expr);
+                    let val = self.ir_expr_as(out, var_count, init_expr, &lt);
                     out.push_str(&format!("  store {} {}, ptr %{}\n", lt, val, name));
                 }
             }
             IrStmt::Assign(target, value) => {
-                let val = self.ir_expr_to_llvm(out, var_count, value);
+                let lt = match target {
+                    IrExpr::Var(..) => self.ir_expr_to_llvm_type(target),
+                    _ => self.ir_expr_to_llvm_type(value),
+                };
+                let val = self.ir_expr_as(out, var_count, value, &lt);
                 let target_addr = self.ir_expr_to_llvm_addr(out, var_count, target);
-                out.push_str(&format!(
-                    "  store {} {}, ptr {}\n",
-                    self.ir_expr_to_llvm_type(value),
-                    val,
-                    target_addr
-                ));
+                out.push_str(&format!("  store {} {}, ptr {}\n", lt, val, target_addr));
             }
             IrStmt::Expr(expr) => {
                 self.ir_expr_to_llvm(out, var_count, expr);
@@ -417,6 +416,47 @@ impl LlvmEmitter {
         }
     }
 
+    /// Evaluate `expr` and convert the result to the numeric type `to`.
+    fn ir_expr_as(
+        &mut self,
+        out: &mut String,
+        var_count: &mut usize,
+        expr: &IrExpr,
+        to: &str,
+    ) -> String {
+        let value = self.ir_expr_to_llvm(out, var_count, expr);
+        // An integer literal has no type of its own in LLVM text.
+        if matches!(expr, IrExpr::ConstInt(..)) {
+            return value;
+        }
+        let from = self.ir_expr_to_llvm_type(expr);
+        self.convert(out, var_count, &value, &from, to, is_unsigned(expr))
+    }
+
+    fn convert(
+        &self,
+        out: &mut String,
+        var_count: &mut usize,
+        value: &str,
+        from: &str,
+        to: &str,
+        unsigned: bool,
+    ) -> String {
+        let bits = |t: &str| t.strip_prefix('i').and_then(|n| n.parse::<u32>().ok());
+        let instruction = match (bits(from), bits(to)) {
+            (Some(a), Some(b)) if a > b => "trunc",
+            (Some(a), Some(b)) if a < b && unsigned => "zext",
+            (Some(a), Some(b)) if a < b => "sext",
+            _ if from == "float" && to == "double" => "fpext",
+            _ if from == "double" && to == "float" => "fptrunc",
+            _ => return value.to_string(),
+        };
+        let tmp = format!("%conv.{}", *var_count);
+        *var_count += 1;
+        out.push_str(&format!("  {tmp} = {instruction} {from} {value} to {to}\n"));
+        tmp
+    }
+
     fn ir_type_to_llvm(&self, typ: &IrType) -> String {
         match typ {
             IrType::Void => "void".to_string(),
@@ -483,7 +523,18 @@ impl LlvmEmitter {
                     IrType::Bool => "i1".to_string(),
                     _ => lt,
                 };
+                let float = matches!(operand_lt.as_str(), "float" | "double");
                 let (op_str, needs_type) = match op {
+                    IrBinOp::Eq if float => ("fcmp oeq".to_string(), true),
+                    IrBinOp::Ne if float => ("fcmp une".to_string(), true),
+                    IrBinOp::Lt if float => ("fcmp olt".to_string(), true),
+                    IrBinOp::Le if float => ("fcmp ole".to_string(), true),
+                    IrBinOp::Gt if float => ("fcmp ogt".to_string(), true),
+                    IrBinOp::Ge if float => ("fcmp oge".to_string(), true),
+                    IrBinOp::Add if float => (format!("fadd {res_lt}"), false),
+                    IrBinOp::Sub if float => (format!("fsub {res_lt}"), false),
+                    IrBinOp::Mul if float => (format!("fmul {res_lt}"), false),
+                    IrBinOp::Div if float => (format!("fdiv {res_lt}"), false),
                     IrBinOp::Eq => ("icmp eq".to_string(), true),
                     IrBinOp::Ne => ("icmp ne".to_string(), true),
                     IrBinOp::Lt => ("icmp slt".to_string(), true),
@@ -519,6 +570,22 @@ impl LlvmEmitter {
                 }
                 tmp
             }
+            IrExpr::Unary(op, inner, _) => {
+                let typ = self.ir_expr_to_llvm_type(inner);
+                let value = self.ir_expr_to_llvm(out, var_count, inner);
+                let tmp = format!("%unop.{}", *var_count);
+                *var_count += 1;
+                let operation = match op {
+                    IrUnOp::Neg if matches!(typ.as_str(), "float" | "double") => {
+                        format!("fneg {typ} {value}")
+                    }
+                    IrUnOp::Neg => format!("sub {typ} 0, {value}"),
+                    IrUnOp::Not => format!("xor i1 {value}, true"),
+                    IrUnOp::BitNot => format!("xor {typ} {value}, -1"),
+                };
+                out.push_str(&format!("  {tmp} = {operation}\n"));
+                tmp
+            }
             IrExpr::Field(recv, field, _) => {
                 let recv_str = self.ir_expr_to_llvm(out, var_count, recv);
                 format!(
@@ -552,8 +619,31 @@ impl LlvmEmitter {
                         )
                     })
                     .collect();
-                // Bare-metal console stubs have no parameters. Argument side effects ran above.
+                // Each argument goes to the console function for its type.
                 let args = if matches!(name.as_str(), "print" | "println") {
+                    for (arg, source) in arg_strs.iter().zip(args) {
+                        if let IrExpr::Var(name, _) = source {
+                            if let Some(n) = self.tensor_sizes.get(name) {
+                                out.push_str(&format!(
+                                    "  call void @ghost_print_tensor(ptr %{name}, i32 {n})\n"
+                                ));
+                                continue;
+                            }
+                        }
+                        // Only tensors have a type with spaces in it.
+                        let (typ, value) = arg.split_once(' ').unwrap();
+                        let unsigned = is_unsigned(source);
+                        let (function, to) = match typ {
+                            "ptr" => ("ghost_print_str", "ptr"),
+                            "float" | "double" => ("ghost_print_float", "float"),
+                            "i64" if unsigned => ("ghost_print_u64", "i64"),
+                            "i64" => ("ghost_print_i64", "i64"),
+                            "i32" if unsigned => ("ghost_print_u64", "i64"),
+                            _ => ("ghost_print_int", "i32"),
+                        };
+                        let value = self.convert(out, var_count, value, typ, to, unsigned);
+                        out.push_str(&format!("  call void @{function}({to} {value})\n"));
+                    }
                     String::new()
                 } else {
                     arg_strs.join(", ")
@@ -725,6 +815,24 @@ impl LlvmEmitter {
     }
 }
 
+fn is_unsigned(expr: &IrExpr) -> bool {
+    match expr {
+        IrExpr::ConstBool(_) => true,
+        IrExpr::ConstInt(_, t)
+        | IrExpr::Var(_, t)
+        | IrExpr::Binary(_, _, _, t)
+        | IrExpr::Unary(_, _, t)
+        | IrExpr::Call(_, _, t)
+        | IrExpr::Field(_, _, t)
+        | IrExpr::Index(_, _, t)
+        | IrExpr::Cast(_, t) => matches!(
+            t,
+            IrType::Bool | IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64
+        ),
+        _ => false,
+    }
+}
+
 pub fn emit(module: &IrModule, target: &Target) -> String {
     let mut out = String::new();
     let triple = target.llvm_triple();
@@ -764,6 +872,12 @@ pub fn emit(module: &IrModule, target: &Target) -> String {
     out.push_str("declare void @ghost_punish(ptr, i32, float)\n");
     out.push_str("declare void @ghost_mutate_lifecycle(ptr, i32, float)\n");
     out.push_str("declare void @ghost_tensor_show(ptr, i32)\n");
+    out.push_str("declare void @ghost_print_str(ptr)\n");
+    out.push_str("declare void @ghost_print_int(i32)\n");
+    out.push_str("declare void @ghost_print_i64(i64)\n");
+    out.push_str("declare void @ghost_print_u64(i64)\n");
+    out.push_str("declare void @ghost_print_float(float)\n");
+    out.push_str("declare void @ghost_print_tensor(ptr, i32)\n");
     out.push_str("\n");
 
     emitter.emit_string_globals(&mut out);

@@ -1,4 +1,5 @@
 /target
+/build/
 examples/build/
 test_project/
 *.pdf

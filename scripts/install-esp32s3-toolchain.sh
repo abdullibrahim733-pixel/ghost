@@ -50,10 +50,7 @@ if [ -z "$ARCHIVE" ]; then
 fi
 
 echo "==> Extracting..."
-case "$ARCHIVE" in
-  *.tar.xz) tar -xJf "$ARCHIVE" ;;
-  *.tar.gz) tar -xzf "$ARCHIVE" ;;
-esac
+tar -xf "$ARCHIVE" # detects xz or gzip itself; the file name does not tell
 
 # Remove archive
 rm -f "$ARCHIVE"

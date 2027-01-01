@@ -1,6 +1,7 @@
 use crate::ast::Pattern;
 use crate::ir::*;
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -85,6 +86,9 @@ pub struct Vm {
     call_stack: Vec<Frame>,
     plasticity_step: usize,
     builtins: HashMap<String, BuiltinFn>,
+    /// This program's learner: a `ghost_brain` owned by the C library.
+    /// All zeros means not initialised.
+    brain: Box<[u64]>,
 }
 
 #[allow(dead_code)]
@@ -219,6 +223,10 @@ impl Vm {
             }
             Value::Int(-1)
         });
+        // No sensor on the host: a quiet input at mid-scale with a little noise.
+        builtins.insert("adc_read".to_string(), |_args| {
+            Value::Int(2023 + (rand() * 50.0) as i64)
+        });
         builtins.insert("tensor".to_string(), |args| {
             let shape: Vec<usize> = args.iter().map(|a| a.as_int() as usize).collect();
             let total: usize = shape.iter().product();
@@ -232,6 +240,7 @@ impl Vm {
             call_stack: Vec::new(),
             plasticity_step: 0,
             builtins,
+            brain: vec![0; (unsafe { ghost_brain_size() } as usize).div_ceil(8)].into(),
         }
     }
 
@@ -458,6 +467,9 @@ impl Vm {
             IrExpr::Call(name, args, _) => {
                 let arg_vals: Vec<Value> =
                     args.iter().map(|a| self.eval_ir_expr(a, locals)).collect();
+                if let Some(result) = self.call_brain(name, &arg_vals) {
+                    return Value::Int(result as i64);
+                }
                 if let Some(builtin) = self.builtins.get(name) {
                     return builtin(&arg_vals);
                 }
@@ -555,6 +567,25 @@ impl Vm {
                 result
             }
             IrExpr::SizeOf(_) => Value::Int(0),
+        }
+    }
+
+    /// The same C library that runs on the boards. Arguments out of i32 range
+    /// become i32::MIN, which the library rejects.
+    fn call_brain(&mut self, name: &str, args: &[Value]) -> Option<i32> {
+        let brain = self.brain.as_mut_ptr().cast();
+        let (first, second) = (brain_arg(args, 0), brain_arg(args, 1));
+        // SAFETY: `brain` points to ghost_brain_size() initialised, 8-byte
+        // aligned bytes that only this VM uses.
+        unsafe {
+            Some(match name {
+                "brain_init" => ghost_brain_init(brain, first, second),
+                "brain_sample" => ghost_brain_sample(brain, first),
+                "brain_act" => ghost_brain_act(brain),
+                "brain_predict" => ghost_brain_predict(brain),
+                "brain_reward" => ghost_brain_reward(brain, first),
+                _ => return None,
+            })
         }
     }
 
@@ -766,7 +797,10 @@ fn eval_binary_op(op: &IrBinOp, left: &Value, right: &Value) -> Value {
 
 fn eval_unary_op(op: &IrUnOp, val: &Value) -> Value {
     match op {
-        IrUnOp::Neg => Value::Float(-val.as_float()),
+        IrUnOp::Neg => match val {
+            Value::Int(n) => Value::Int(n.wrapping_neg()),
+            _ => Value::Float(-val.as_float()),
+        },
         IrUnOp::Not => Value::Bool(val.as_float() == 0.0),
         IrUnOp::BitNot => Value::Int(!val.as_int()),
     }
@@ -782,11 +816,38 @@ fn flatten_index(idxs: &[usize], shape: &[usize]) -> usize {
     idx
 }
 
+extern "C" {
+    fn ghost_brain_size() -> u32;
+    fn ghost_brain_init(brain: *mut c_void, window: i32, actions: i32) -> i32;
+    fn ghost_brain_sample(brain: *mut c_void, value: i32) -> i32;
+    fn ghost_brain_act(brain: *mut c_void) -> i32;
+    fn ghost_brain_predict(brain: *mut c_void) -> i32;
+    fn ghost_brain_reward(brain: *mut c_void, percent: i32) -> i32;
+}
+
+fn brain_arg(args: &[Value], index: usize) -> i32 {
+    args.get(index)
+        .and_then(|a| i32::try_from(a.as_int()).ok())
+        .unwrap_or(i32::MIN)
+}
+
+/// Uniform in [0, 1). xorshift64, seeded once per thread from the clock.
 fn rand() -> f64 {
+    use std::cell::Cell;
     use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos() as f64;
-    (nanos / 1_000_000_000.0).fract()
+    thread_local!(static STATE: Cell<u64> = Cell::new(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64
+            | 1
+    ));
+    STATE.with(|state| {
+        let mut x = state.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        state.set(x);
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    })
 }

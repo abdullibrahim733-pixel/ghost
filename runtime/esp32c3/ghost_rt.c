@@ -79,13 +79,12 @@ int uart_init(int tx, int rx, int baud) { return 0; }
 int uart_write(int data) { return 0; }
 int uart_read(void) { return -1; }
 
-/* Tensor debug print (no-op on bare-metal) */
-void ghost_tensor_show(float *data, int len) { }
+/* No console driver yet: output is discarded. */
+static void ghost_putc(char c) { (void)c; }
+#include "../console.h"
+
+int adc_read(int pin) { (void)pin; return -1; } /* no driver yet */
 
 /* Builtin stubs for bare-metal */
-int println(void) { return 0; }
-int print(void) { return 0; }
-int random(void) { return 42; }
-int random_int(int max) { return max / 2; }
 int tensor(int n) { return n; }
 int millis(void) { return 0; }

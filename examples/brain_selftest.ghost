@@ -1,0 +1,54 @@
+# Learns to tell slow from fast vibration using only reward, then takes a test.
+# The raw signal is generated here, so no sensor is needed.
+# Run:   ghc run examples/brain_selftest.ghost
+# Build: ghc build examples/brain_selftest.ghost --target esp32s3
+
+async task main()
+    println("Ghost brain self-test")
+    brain_init(64, 2)
+    changeable trial = 0
+    changeable early = 0
+    changeable right = 0
+
+    loop
+        if trial == 400
+            break
+
+        # kind 0 repeats every 32 samples, kind 1 every 4
+        let kind = random_int(2)
+        changeable half = 16
+        if kind == 1
+            half = 2
+        let strength = 200 + random_int(400)
+        let level = 1800 + random_int(400)
+        let shift = random_int(32)
+        changeable i = 0
+        loop
+            if i == 64
+                break
+            changeable value = level + random_int(100)
+            if (i + shift) / half % 2 == 1
+                value = value + strength
+            brain_sample(value)
+            i = i + 1
+
+        if trial < 300
+            let action = brain_act()
+            if action == kind
+                brain_reward(100)
+                if trial < 10
+                    early = early + 1
+            else
+                brain_reward(-100)
+        else
+            let answer = brain_predict()
+            if answer == kind
+                right = right + 1
+        trial = trial + 1
+
+    println("first 10 tries: ", early, " right")
+    println("final test: ", right, " of 100 right")
+    if right >= 95
+        println("GHOST TEST PASS")
+    else
+        println("GHOST TEST FAIL")

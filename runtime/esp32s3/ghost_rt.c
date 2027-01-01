@@ -14,61 +14,92 @@
  * Base: 0x60004000
  * ============================================================= */
 #define GPIO_BASE           0x60004000UL
-#define GPIO_OUT_REG        (*(volatile uint32_t *)(GPIO_BASE + 0x04))
-#define GPIO_OUT_W1TS_REG   (*(volatile uint32_t *)(GPIO_BASE + 0x08))
-#define GPIO_OUT_W1TC_REG   (*(volatile uint32_t *)(GPIO_BASE + 0x0C))
-#define GPIO_ENABLE_REG     (*(volatile uint32_t *)(GPIO_BASE + 0x20))
-#define GPIO_ENABLE_W1TS_REG (*(volatile uint32_t *)(GPIO_BASE + 0x24))
-#define GPIO_ENABLE_W1TC_REG (*(volatile uint32_t *)(GPIO_BASE + 0x28))
-#define GPIO_IN_REG         (*(volatile uint32_t *)(GPIO_BASE + 0x3C))
-#define GPIO_STRAP_REG      (*(volatile uint32_t *)(GPIO_BASE + 0x38))
 
 /* =============================================================
- * System Timer
+ * Start-up and time
  * ============================================================= */
-static volatile uint64_t sysTickCount = 0;
+#define REG(a) (*(volatile uint32_t *)(a))
 
-void SysTick_Handler(void)
+/* The boot ROM leaves three watchdogs armed. Without an operating system to
+ * feed them they would reset the chip after a few seconds. */
+void ghost_init(void)
 {
-    sysTickCount++;
+    REG(0x60008000u + 0xB0u) = 0x50D83AA1u; /* RTC watchdog: unlock, off */
+    REG(0x60008000u + 0x98u) = 0;
+    REG(0x60008000u + 0xB0u) = 0;
+    REG(0x60008000u + 0xB8u) = 0x8F1D312Au; /* super watchdog: auto-feed */
+    REG(0x60008000u + 0xB4u) |= 1u << 31;
+    REG(0x60008000u + 0xB8u) = 0;
+    REG(0x6001F000u + 0x64u) = 0x50D83AA1u; /* timer group 0 watchdog */
+    REG(0x6001F000u + 0x48u) = 0;
+    REG(0x6001F000u + 0x64u) = 0;
+    REG(0x60023000u) |= (1u << 31) | (1u << 30); /* system timer on */
 }
 
+/* 52-bit system timer: 16 MHz whatever the CPU clock is. */
 uint64_t ghost_millis(void)
 {
-    return sysTickCount;
+    REG(0x60023004u) = 1u << 30; /* latch the counter */
+    while (!(REG(0x60023004u) & (1u << 29))) { }
+    uint64_t ticks = ((uint64_t)(REG(0x60023040u) & 0xFFFFFu) << 32) |
+                     REG(0x60023044u);
+    return ticks / 16000u;
 }
 
 void ghost_wait_ms(uint32_t ms)
 {
-    uint64_t start = sysTickCount;
-    while ((sysTickCount - start) < (uint64_t)ms) { }
+    uint64_t start = ghost_millis();
+    while (ghost_millis() - start < ms) { }
 }
 
 /* =============================================================
- * GPIO API
+ * GPIO API. Pins 0-31 and 32-48 live in separate registers.
  * ============================================================= */
 void ghost_gpio_set(uint32_t pin, uint8_t val)
 {
     if (pin > 48) return;
-    if (val)
-        GPIO_OUT_W1TS_REG = (1 << pin);
-    else
-        GPIO_OUT_W1TC_REG = (1 << pin);
+    uint32_t bank = pin < 32 ? 0x08u : 0x14u;
+    REG(GPIO_BASE + bank + (val ? 0u : 4u)) = 1u << (pin & 31u);
 }
 
 uint8_t ghost_gpio_get(uint32_t pin)
 {
     if (pin > 48) return 0;
-    return (GPIO_IN_REG >> pin) & 1;
+    return (REG(GPIO_BASE + (pin < 32 ? 0x3Cu : 0x40u)) >> (pin & 31u)) & 1u;
 }
 
-void ghost_gpio_mode(uint32_t pin, uint8_t output)
+/* 0: input, 1: output, 2: input with pull-up */
+void ghost_gpio_mode(uint32_t pin, uint8_t mode)
 {
     if (pin > 48) return;
-    if (output)
-        GPIO_ENABLE_W1TS_REG = (1 << pin);
-    else
-        GPIO_ENABLE_W1TC_REG = (1 << pin);
+    uint32_t bank = pin < 32 ? 0x24u : 0x30u;
+    /* Pad: GPIO function, medium drive, input buffer on. */
+    REG(0x60009004u + 4u * pin) = (1u << 12) | (2u << 10) | (1u << 9) |
+                                  (mode == 2 ? 1u << 8 : 0u);
+    if (mode == 1) REG(GPIO_BASE + 0x554u + 4u * pin) = 256u; /* plain GPIO */
+    REG(GPIO_BASE + bank + (mode == 1 ? 0u : 4u)) = 1u << (pin & 31u);
+}
+
+/* ADC1, 12 bit, 0 to about 3.1 V: GPIO1 to GPIO10. Readings are not
+ * factory-calibrated. Follows the order used by ESP-IDF's oneshot driver. */
+int adc_read(int pin)
+{
+    const uint32_t sens = 0x60008800u;
+    if (pin < 1 || pin > 10) return -1;
+    uint32_t channel = (uint32_t)pin - 1u, pad = 0x60008484u + 4u * (uint32_t)pin;
+    /* Hand the pad to the analog side: no digital input, no pulls. */
+    REG(pad) = (REG(pad) & ~((1u << 28) | (1u << 27) | (1u << 13))) | (1u << 19);
+    REG(sens + 0x104u) |= 1u << 30;                       /* ADC clock */
+    REG(sens + 0x3Cu) |= 3u << 29;                        /* ADC power */
+    REG(sens) = (REG(sens) & ~((1u << 28) | 0xFFu)) | 1u; /* clock divider */
+    REG(sens + 0x14u) |= 3u << (2u * channel);            /* widest range */
+    REG(sens + 0x10u) &= ~(1u << 31);                     /* RTC controller */
+    uint32_t start = (1u << 31) | (1u << 18) | (1u << (19u + channel));
+    REG(sens + 0x0Cu) = start;
+    REG(sens + 0x0Cu) = start | (1u << 17);
+    for (uint32_t limit = 100000u; !(REG(sens + 0x0Cu) & (1u << 16)); )
+        if (--limit == 0) return -1;
+    return (int)(REG(sens + 0x0Cu) & 0xFFFu);
 }
 
 /* =============================================================
@@ -165,9 +196,7 @@ int i2c_write(int sda, int scl, uint8_t addr, const uint8_t *data, int len)
 {
     int i;
     i2c_start(sda, scl);
-    /* Write address byte (8 bits), then read ACK bit */
-    i2c_write_byte(sda, scl, (addr << 1) | 0);
-    if (i2c_read_bit(sda, scl) != 0) { /* check ACK */
+    if (i2c_write_byte(sda, scl, (addr << 1) | 0) != 0) { /* check ACK */
         i2c_stop(sda, scl);
         return -1;
     }
@@ -242,22 +271,26 @@ void spi_write_bytes(int mosi, int miso, int sck, const uint8_t *data, int len)
 #define UART_FIFO      (*(volatile uint32_t *)(UART_BASE + 0x00))
 #define UART_STATUS    (*(volatile uint32_t *)(UART_BASE + 0x1C))
 
-#define UART_TXFIFO_CNT_MASK 0xFF
-
+/* The boot ROM already runs UART0 at 115200 baud on GPIO43/44. Other pins are
+ * connected through the GPIO matrix. Invalid pins are ignored. */
 void uart_init_pins(int tx, int rx)
 {
-    /* Configure GPIOs for UART function via IOMUX */
-    /* For bare-metal, we just use GPIO output mode */
-    ghost_gpio_mode(tx, 1);
-    ghost_gpio_mode(rx, 0);
-    ghost_gpio_set(tx, 1);
+    if (tx != 43 && tx >= 0 && tx <= 48) {
+        ghost_gpio_set((uint32_t)tx, 1); /* idle level: no false start bit */
+        ghost_gpio_mode((uint32_t)tx, 1);
+        REG(GPIO_BASE + 0x554u + 4u * (uint32_t)tx) = 12u; /* U0TXD */
+    }
+    if (rx != 44 && rx >= 0 && rx <= 48) {
+        ghost_gpio_mode((uint32_t)rx, 2);
+        REG(GPIO_BASE + 0x184u) = (1u << 7) | (uint32_t)rx; /* U0RXD */
+    }
 }
 
 void uart_putc(char c)
 {
-    /* Wait for TX FIFO to have space */
-    while ((UART_STATUS & UART_TXFIFO_CNT_MASK) >= 128) { }
-    UART_FIFO = (uint32_t)c;
+    for (uint32_t limit = 1000000u; ((UART_STATUS >> 16) & 0x3FFu) >= 120u; )
+        if (--limit == 0) return;
+    UART_FIFO = (uint8_t)c;
 }
 
 void uart_puts(const char *s)
@@ -452,48 +485,12 @@ void st7789_draw_pixel(uint16_t x, uint16_t y, uint16_t color)
  * ============================================================= */
 #include "../plasticity.h"
 
-/* =============================================================
- * Tensor debug print
- * ============================================================= */
-void ghost_tensor_show(float *data, int len)
-{
-    int i;
-    for (i = 0; i < len && i < 16; i++) {
-        /* Would need sprintf for formatted output */
-    }
-}
-
-/* =============================================================
- * Builtin stubs (minimal implementations)
- * ============================================================= */
-int println(void) { return 0; }
-int print(void) { return 0; }
-
-/* Xorshift PRNG for random() */
-static uint32_t prng_state = 1;
-
-int random(void)
-{
-    uint32_t x = prng_state;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    prng_state = x;
-    return (int)(x & 0x7FFFFFFF);
-}
-
-int random_int(int max)
-{
-    if (max <= 0) return 0;
-    return random() % max;
-}
+static void ghost_putc(char c) { uart_putc(c); }
+#include "../console.h"
 
 int tensor(int n) { return n; }
 
 int millis(void) { return (int)ghost_millis(); }
-
-/* Weak main — allows user code to override */
-__attribute__((weak)) int main(void) { return 0; }
 
 
 int gpio_mode(int pin, int mode) { ghost_gpio_mode(pin, mode); return 0; }

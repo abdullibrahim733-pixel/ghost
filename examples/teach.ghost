@@ -1,0 +1,55 @@
+# Teach an ESP32-S3 to recognise sensor signals with two buttons.
+#   GPIO1  analog sensor, 0 to 3.1 V
+#   GPIO4  "right" button to ground
+#   GPIO5  "wrong" button to ground
+#   GPIO2  LED with a resistor: on means answer 1
+# Answers also appear on the serial port at 115200 baud.
+# STM32F411: use sensor pin 0, buttons 16 and 17, and LED 37 (PC5).
+# Build: ghc build examples/teach.ghost --target esp32s3
+
+async task main()
+    let sensor = 1
+    let right = 4
+    let wrong = 5
+    let led = 2
+    gpio_mode(right, 2)
+    gpio_mode(wrong, 2)
+    gpio_mode(led, 1)
+    brain_init(64, 2)
+
+    loop
+        println("Set up the signal. Sampling in 2 seconds.")
+        wait 2000
+        changeable count = 0
+        changeable failed = 0
+        loop
+            if count == 64
+                break
+            let value = adc_read(sensor)
+            if value < 0
+                failed = 1
+                break
+            brain_sample(value)
+            count = count + 1
+            wait 1
+        if failed == 1
+            println("Sensor read failed. Stopping.")
+            break
+
+        let answer = brain_act()
+        gpio_write(led, answer)
+        println("My answer: ", answer, ". Press right or wrong.")
+        loop
+            if gpio_read(right) == 0
+                brain_reward(100)
+                break
+            if gpio_read(wrong) == 0
+                brain_reward(-100)
+                break
+            wait 10
+        println("Learned.")
+        loop
+            if gpio_read(right) == 1
+                if gpio_read(wrong) == 1
+                    break
+            wait 10

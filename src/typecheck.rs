@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::ir::IrType;
 use crate::tokenizer::Span;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct StructInfo {
@@ -336,6 +336,23 @@ pub(crate) fn builtins_map() -> HashMap<&'static str, BuiltinInfo> {
             return_type: void.clone(),
         },
     );
+    // Analog input and on-device learning (runtime/learn/ghost_brain.h)
+    for (name, param_count) in [
+        ("adc_read", 1),
+        ("brain_init", 2),
+        ("brain_sample", 1),
+        ("brain_act", 0),
+        ("brain_predict", 0),
+        ("brain_reward", 1),
+    ] {
+        m.insert(
+            name,
+            BuiltinInfo {
+                param_count,
+                return_type: i32.clone(),
+            },
+        );
+    }
     // I2C bit-bang (for MCP23017)
     m.insert(
         "i2c_init_pins",
@@ -393,6 +410,10 @@ pub struct TypeChecker {
     symbols: SymbolTable,
     builtins: HashMap<&'static str, BuiltinInfo>,
     locals: HashMap<String, IrType>,
+    /// Variables in scope that were created with `tensor(n)`.
+    tensors: HashSet<String>,
+    /// Set while checking the call in `let name = tensor(n)`.
+    tensor_allowed: bool,
     /// Ownership / borrow status of each local variable
     var_status: HashMap<String, VarStatus>,
     loop_depth: usize,
@@ -406,6 +427,8 @@ impl TypeChecker {
             symbols: SymbolTable::new(),
             builtins: builtins_map(),
             locals: HashMap::new(),
+            tensors: HashSet::new(),
+            tensor_allowed: false,
             var_status: HashMap::new(),
             loop_depth: 0,
             return_type: IrType::Void,
@@ -498,6 +521,7 @@ impl TypeChecker {
     fn check_task(&mut self, name: &Ident, params: &[Param], body: &[Stmt]) {
         let mut param_infos = Vec::new();
         self.locals.clear();
+        self.tensors.clear();
         self.var_status.clear();
         for p in params {
             let ptyp = self.resolve_type(p.typ.as_ref());
@@ -514,6 +538,14 @@ impl TypeChecker {
         let task_name = name.name.clone();
         if self.symbols.tasks.contains_key(&task_name) {
             self.error_at(&name.span, format!("duplicate task '{}'", task_name));
+            return;
+        }
+
+        if self.builtins.contains_key(task_name.as_str()) {
+            self.error_at(
+                &name.span,
+                format!("'{task_name}' is a built-in function, choose another task name"),
+            );
             return;
         }
 
@@ -662,13 +694,29 @@ impl TypeChecker {
     }
 
     fn check_stmts(&mut self, stmts: &[Stmt]) {
+        // A variable declared in a block hides an outer one until the block ends.
+        let locals = self.locals.clone();
+        let tensors = self.tensors.clone();
+        let mut hidden: HashMap<String, Option<VarStatus>> = HashMap::new();
         let mut reachable = true;
         for stmt in stmts {
             if !reachable {
                 self.error_at(&Self::stmt_span(stmt), "unreachable statement".to_string());
                 break;
             }
+            if let Stmt::Let { name, .. } = stmt {
+                let status = self.var_status.get(&name.name).cloned();
+                hidden.entry(name.name.clone()).or_insert(status);
+            }
             reachable = self.check_stmt(stmt);
+        }
+        self.locals = locals;
+        self.tensors = tensors;
+        for (name, status) in hidden {
+            match status {
+                Some(status) => self.var_status.insert(name, status),
+                None => self.var_status.remove(&name),
+            };
         }
     }
 
@@ -682,7 +730,10 @@ impl TypeChecker {
                 ..
             } => {
                 let declared = typ.as_ref().map(|t| self.resolve_type(Some(t)));
-                let inferred = init.as_ref().map(|e| self.check_expr_type(e));
+                let creates_tensor = init.as_ref().is_some_and(|e| is_tensor_call(e));
+                self.tensor_allowed = creates_tensor;
+                let inferred = init.as_ref().map(|e| self.check_value(e));
+                self.tensor_allowed = false;
 
                 if let (Some(ref d), Some(ref i)) = (&declared, &inferred) {
                     if !self.types_compatible(d, i) {
@@ -707,6 +758,11 @@ impl TypeChecker {
 
                 self.locals.insert(name.name.clone(), resolved.clone());
                 self.var_status.insert(name.name.clone(), VarStatus::Owned);
+                if creates_tensor {
+                    self.tensors.insert(name.name.clone());
+                } else {
+                    self.tensors.remove(&name.name);
+                }
                 true
             }
             Stmt::Assign {
@@ -715,7 +771,8 @@ impl TypeChecker {
                 span,
                 ..
             } => {
-                let val_type = self.check_expr_type(value);
+                let val_type = self.check_value(value);
+                self.reject_tensor(target);
                 // Move semantics: if value is a non-Copy variable, mark it as moved
                 if !self.is_copy_type(&val_type) {
                     self.consume_if_move(value.as_ref());
@@ -882,6 +939,27 @@ impl TypeChecker {
 
     // ─── Expression type checking ───
 
+    /// Check an expression whose value is copied or computed with. Boards have no
+    /// code for that on whole tensors.
+    fn check_value(&mut self, expr: &Expr) -> IrType {
+        self.reject_tensor(expr);
+        self.check_expr_type(expr)
+    }
+
+    fn reject_tensor(&mut self, expr: &Expr) {
+        if let Expr::Ident(id) = expr {
+            if self.tensors.contains(&id.name) {
+                self.error_at(
+                    &id.span,
+                    format!(
+                        "tensor '{}' cannot be copied, assigned, passed or used in arithmetic",
+                        id.name
+                    ),
+                );
+            }
+        }
+    }
+
     fn check_expr_type(&mut self, expr: &Expr) -> IrType {
         match expr {
             Expr::IntLit(_, _) => IrType::I32,
@@ -906,8 +984,8 @@ impl TypeChecker {
                 span,
                 ..
             } => {
-                let l = self.check_expr_type(left);
-                let r = self.check_expr_type(right);
+                let l = self.check_value(left);
+                let r = self.check_value(right);
                 if !self.types_compatible(&l, &r) {
                     self.error_at(
                         span,
@@ -926,11 +1004,22 @@ impl TypeChecker {
                     _ => l,
                 }
             }
-            Expr::UnOp { expr: e, .. } => self.check_expr_type(e),
+            Expr::UnOp { expr: e, .. } => self.check_value(e),
             Expr::Call {
                 callee, args, span, ..
             } => {
+                if is_tensor_call(expr) && !std::mem::take(&mut self.tensor_allowed) {
+                    self.error_at(
+                        span,
+                        "tensor(n) can only be used as `let name = tensor(n)`".into(),
+                    );
+                }
+                let prints = matches!(callee.as_ref(), Expr::Ident(id)
+                    if matches!(id.name.as_str(), "print" | "println"));
                 for a in args {
+                    if !prints {
+                        self.reject_tensor(a);
+                    }
                     self.check_expr_type(a);
                 }
                 if let Expr::Ident(id) = callee.as_ref() {
@@ -1352,4 +1441,9 @@ impl TypeChecker {
             IrType::Infer => "_".to_string(),
         }
     }
+}
+
+fn is_tensor_call(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { callee, .. }
+        if matches!(callee.as_ref(), Expr::Ident(id) if id.name == "tensor"))
 }
