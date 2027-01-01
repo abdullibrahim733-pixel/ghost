@@ -304,17 +304,20 @@ impl IrBuilder {
                 else_,
                 ..
             } => {
-                let mut body = self.lower_block(then);
-                for (e_cond, e_body) in elifs {
-                    let e_ir_cond = self.lower_expr(&e_cond);
-                    let e_ir_body = self.lower_block(e_body);
-                    body.push(IrStmt::If(e_ir_cond, e_ir_body, Vec::new()));
-                }
-                let else_body = else_
+                let first = (self.lower_expr(cond.as_ref()), self.lower_block(then));
+                let rest: Vec<_> = elifs
+                    .iter()
+                    .map(|(cond, body)| (self.lower_expr(cond), self.lower_block(body)))
+                    .collect();
+                let mut else_body = else_
                     .as_ref()
                     .map(|e| self.lower_block(e))
                     .unwrap_or_default();
-                IrStmt::If(self.lower_expr(cond.as_ref()), body, else_body)
+                // Each `elif` is an `if` inside the `else` of the one before it.
+                for (cond, body) in rest.into_iter().rev() {
+                    else_body = vec![IrStmt::If(cond, body, else_body)];
+                }
+                IrStmt::If(first.0, first.1, else_body)
             }
             Stmt::Loop { body, .. } => {
                 let label = format!("loop_{}", self.loop_count);

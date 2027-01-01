@@ -21,6 +21,16 @@ async task main()
     if adc_read(0) + adc_read(11) != -2
         bad = bad + 1
         println("adc accepted a pin it does not have")
+    changeable branch = 0
+    if minus == 5
+        branch = 1
+    elif minus == -5
+        branch = 2
+    else
+        branch = 3
+    if branch != 2
+        bad = bad + 1
+        println("elif took branch ", branch)
     gpio_mode(40, 1)
     gpio_write(40, 1)
     changeable start = millis()

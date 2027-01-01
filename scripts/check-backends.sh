@@ -49,7 +49,7 @@ example_syntax() {
 stm32_builds() {
     command -v arm-none-eabi-gcc >/dev/null || { echo "Skipping STM32 link checks (arm-none-eabi-gcc missing)"; return 77; }
     mkdir "$work/stm32"
-    for src in examples/{blink,blink_hal,hello,edge_ai,learner,brain_selftest,teach}.ghost; do
+    for src in examples/{blink,blink_hal,hello,edge_ai,learner,brain_selftest,teach}.ghost tests/elif.ghost; do
         "$compiler" build "$src" --target stm32f411 -o "$work/stm32"
         test -s "$work/stm32/$(basename "$src" .ghost).bin"
     done
@@ -98,6 +98,15 @@ backends_agree() {
     "$compiler" run tests/scopes.ghost > "$work/scopes-vm.txt"
     # The VM formats tensors differently.
     head -6 "$work/scopes-vm.txt" | grep -v Tensor | cmp - <(grep -v Tensor "$work/scopes.txt" | tr -d '\r')
+    "$compiler" c tests/elif.ghost | sed 's/void main()/void ghost_main()/' > "$work/elif.c"
+    cc -std=gnu11 -I runtime/esp32s3 "$work/elif.c" tests/host_board.c "${learn[@]}" -o "$work/elif-c"
+    "$compiler" llvm tests/elif.ghost | sed 's/@main(/@ghost_main(/' > "$work/elif.ll"
+    clang -Wno-override-module "$work/elif.ll" tests/host_board.c "${learn[@]}" -o "$work/elif-llvm"
+    printf '%s\r\n' if low 'first elif' middle 'second elif' 'else 3' 'end 3' > "$work/elif.txt"
+    "$work/elif-c" | cmp - "$work/elif.txt"
+    "$work/elif-llvm" | cmp - "$work/elif.txt"
+    "$compiler" run tests/elif.ghost > "$work/elif-vm.txt"
+    head -7 "$work/elif-vm.txt" | cmp - <(tr -d '\r' < "$work/elif.txt")
     "$compiler" run tests/print_types.ghost > "$work/print-vm.txt"
     head -2 "$work/print-vm.txt" | cmp - <(tr -d '\r' < "$work/print.txt")
     echo "C backend, LLVM backend and VM agree"
