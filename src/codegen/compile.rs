@@ -69,16 +69,10 @@ fn compile_c_based(
             .map(|o| o.status.success())
             .unwrap_or(false)
     });
-    let cc = cc_available.unwrap_or_else(|| {
-        // Neither found — report the recommended install path
-        eprintln!(
-            "error: no Xtensa toolchain found. Install ESP-IDF toolchain:\n  \
-             esp-idf (recommended): https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/get-started/\n  \
-             Or standalone: https://github.com/espressif/crosstool-NG/releases\n  \
-             Or run: ~/Projects/ghost/scripts/install-esp32s3-toolchain.sh"
-        );
-        std::process::exit(1);
-    });
+    let cc = cc_available.ok_or_else(|| format!(
+        "no Xtensa compiler found for {}. Install the Espressif GCC toolchain and add its bin directory to PATH",
+        target.default_cpu()
+    ))?;
 
     let elf_path = out_dir.join(format!("{}.elf", name));
     let bin_path = out_dir.join(format!("{}.bin", name));
@@ -163,94 +157,22 @@ fn compile_c_based(
         return Err(format!("{} compile failed:\n{}", cc, stderr));
     }
 
-    // Step 4: Convert ELF to flashable image.
-    // ESP32-S3 ROM bootloader requires an image header (magic 0xE9) — esptool
-    // elf2image generates this. objcopy is only a fallback for raw payloads.
-    let objcopy_names = ["xtensa-esp-elf-objcopy", "xtensa-esp32s3-elf-objcopy"];
-    let objcopy = objcopy_names.iter().find(|n| {
-        Command::new(n)
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    });
-
-    if let Some(objcopy) = objcopy {
-        // Try esptool elf2image first (produces bootable image with header)
-        let esptool_ok = Command::new("esptool.py")
-            .args([
-                "--chip",
-                "esp32s3",
-                "elf2image",
-                "--flash_mode",
-                "dio",
-                "--flash_size",
-                "16MB",
-                "--flash_freq",
-                "80m",
-            ])
-            .arg(&elf_path)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        if esptool_ok {
-            // esptool writes <elf>.bin next to the ELF — which may BE bin_path.
-            // Copying a file onto itself truncates it to 0 bytes, so skip the
-            // copy when the paths are identical.
-            let image = elf_path.with_extension("bin");
-            if image.exists() && image != bin_path {
-                std::fs::copy(&image, &bin_path)
-                    .map_err(|e| format!("failed to copy flash image: {e}"))?;
-            }
-        } else {
-            // Fall back to raw objcopy (payload only, no header)
-            let objcopy_output = Command::new(objcopy)
-                .arg("-O")
-                .arg("binary")
-                .arg(&elf_path)
-                .arg(&bin_path)
-                .output()
-                .map_err(|e| format!("failed to run objcopy: {e}"))?;
-
-            if !objcopy_output.status.success() {
-                let stderr = String::from_utf8_lossy(&objcopy_output.stderr);
-                return Err(format!("objcopy failed: {stderr}"));
-            }
-        }
-    } else if Command::new("esptool.py").arg("version").output().is_ok() {
-        // Only esptool available — use it directly
-        let esptool_output = Command::new("esptool.py")
-            .args([
-                "--chip",
-                "esp32s3",
-                "elf2image",
-                "--flash_mode",
-                "dio",
-                "--flash_size",
-                "16MB",
-                "--flash_freq",
-                "80m",
-            ])
-            .arg(&elf_path)
-            .output()
-            .map_err(|e| format!("failed to run esptool.py: {e}"))?;
-
-        if !esptool_output.status.success() {
-            let stderr = String::from_utf8_lossy(&esptool_output.stderr);
-            return Err(format!("esptool.py elf2image failed: {stderr}"));
-        }
-        let image = elf_path.with_extension("bin");
-        if image.exists() && image != bin_path {
-            std::fs::copy(&image, &bin_path)
-                .map_err(|e| format!("failed to copy flash image: {e}"))?;
-        }
-    } else {
-        return Err(
-            "No Xtensa objcopy or esptool.py found. Install the Xtensa toolchain \
-             (scripts/install-esp32s3-toolchain.sh) or esptool (pip install esptool)."
-                .into(),
-        );
+    // The boot ROM requires a chip-specific image header. A flat objcopy
+    // payload is not a bootable ESP image.
+    let image = Command::new("esptool.py")
+        .args(["--chip", target.default_cpu(), "elf2image", "--output"])
+        .arg(&bin_path)
+        .arg(&elf_path)
+        .output()
+        .map_err(|e| format!("failed to run esptool.py: {e}"))?;
+    if !image.status.success() {
+        return Err(format!(
+            "esptool.py elf2image failed: {}",
+            String::from_utf8_lossy(&image.stderr)
+        ));
+    }
+    if !matches!(std::fs::metadata(&bin_path), Ok(m) if m.len() > 0) {
+        return Err("esptool.py did not produce a binary".into());
     }
 
     Ok(CompileResult { elf_path, bin_path })
@@ -354,7 +276,7 @@ fn compile_llvm_based(
     let mut link_cmd = Command::new(linker);
     if target.is_arm() {
         link_cmd.arg("-mcpu=cortex-m4").arg("-mthumb");
-        link_cmd.arg("-nostartfiles").arg("-Wl,-T").arg(&link_ld);
+        link_cmd.arg("-nostdlib").arg("-Wl,-T").arg(&link_ld);
         link_cmd.arg("-Wl,--gc-sections").arg("-Wl,--nmagic");
         link_cmd.arg("-o").arg(&elf_path);
         link_cmd.arg(&obj_path);

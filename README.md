@@ -1,132 +1,74 @@
-# Ghost — Embedded Edge AI Language
+# Ghost
 
-Ghost is a systems language for building adaptive embedded AI on microcontrollers (STM32F411). It combines deterministic compilation with runtime plasticity — neural-inspired weight adaptation that runs directly on the device.
+Ghost is an experimental systems language for adaptive edge AI on microcontrollers. Write a learning loop once, run it in a host VM, then compile it to LLVM IR or C. The compiler and VM are written in Rust. The board runtimes use C and assembly.
 
-## Quick Start
+[MIT license](LICENSE) · [Language guide](docs/ghost_language_guide.md) · [Examples](examples) · [Contributing](CONTRIBUTING.md)
 
-### Prerequisites
+## Run a sensor demo
 
-- Rust 1.70+ (`rustup`)
-- LLVM 18 toolchain (`llc`, `llvm-mc`, `llvm-objcopy`, `clang`)
-- `arm-none-eabi-gcc` (for ARM bare-metal targets)
+Install stable Rust with Cargo. No board or LLVM installation is needed to use the VM.
 
-### Setup
-
-```bash
-# Source the environment (finds LLVM tools in snap kf6-core24)
-source setup_env.sh
-
-# Build the compiler
-cargo build --release
+```sh
+git clone https://github.com/abdullibrahim733-pixel/ghost.git
+cd ghost
+cargo run --locked -- run examples/edge_ai.ghost
 ```
 
-### Usage
+The [demo](examples/edge_ai.ghost) simulates five readings. Each reading triggers a reward or penalty, followed by a weight reset for small values. Look for `Learning complete!` and `plasticity steps: 10`. The readings are simulated, so the final weights can vary.
 
-```
-ghc <command> [options] <file.ghost>
-```
+## How the weights change
 
-| Command   | Description                              |
-|-----------|------------------------------------------|
-| `run`     | Interpret via built-in VM                |
-| `llvm`    | Emit LLVM IR to stdout                   |
-| `c`       | Emit C code to stdout                    |
-| `build`   | Compile to .bin for target               |
-| `flash`   | Flash binary via OpenOCD / esptool.py    |
-| `new`     | Scaffold a new project                   |
-
-**Examples:**
-
-```bash
-# Run in the VM (host-side testing, no hardware needed)
-cargo run -- run examples/hello.ghost
-
-# Edge AI learning demo (works in VM)
-cargo run -- run examples/learner.ghost
-
-# Compile for STM32F411
-cargo run -- build examples/blink.ghost --target stm32f411
-
-# Create a new project
-cargo run -- new my_project
-```
-
-### Build Pipeline
-
-```
-.ghost → IR → LLVM IR → llc → .o → arm-none-eabi-gcc → .elf → objcopy → .bin
-```
-
-- `llc` compiles LLVM IR to a Thumb-2 object
-- `llvm-mc` assembles the startup vector table
-- `arm-none-eabi-gcc` compiles the C runtime shim and links the final ELF (replaces missing `ld.lld`)
-- `llvm-objcopy` extracts a raw `.bin` for flashing
-
-## Targets
-
-| Target       | `--target`     | Arch      | Status       | Toolchain                 |
-|--------------|----------------|-----------|--------------|---------------------------|
-| STM32F411    | `stm32f411`    | ARMv7E-M  | **Working**  | snap LLVM + arm-none-eabi-gcc |
-| ESP32-C3     | `esp32c3`      | RISC-V    | Blocked      | needs `riscv32-unknown-elf-ld` |
-| ESP32        | `esp32`        | Xtensa LX6 | Blocked     | needs Espressif LLVM fork |
-| ESP32-S3     | `esp32s3`      | Xtensa LX7 | Blocked     | needs Espressif LLVM fork |
-
-**Known limitation:** `sudo apt-get` is unavailable in this environment, preventing installation of `binutils-riscv64-unknown-elf` (for RISC-V linking) and the Espressif LLVM fork (for Xtensa codegen).
-
-## Language
-
-Full documentation: [docs/ghost_language_guide.md](docs/ghost_language_guide.md)
-
-### Hello World
-
-```
-task main() {
-    println("Hello from Ghost!")
-}
-```
-
-### Edge AI Learning Loop
-
-```
+```ghost
 async task main()
-    let w = tensor(3)
-    changeable epoch = 0
-
-    loop
-        if epoch >= 10
-            break
-
-        reward w by 0.5
-        mutate_lifecycle w by 0.01
-
-        epoch = epoch + 1
-        w.show()
-        wait 200
+    let weights = tensor(3)
+    reward weights by 500.0
+    punish weights by 250.0
+    weights.show()
+    mutate_lifecycle weights by 0.5
+    weights.show()
 ```
 
-## Ghost 2.0 — Strategic Pillars
+Run the [test version](tests/learning.ghost) with `cargo run -- run tests/learning.ghost --entry train`. The first display shows `[0.25, 0.25, 0.25]`. The second shows `[0.0, 0.01, 0.02]`.
 
-Ghost development is organized around four pillars that make it a specialized platform for adaptive embedded systems, not just another language:
+- `tensor(n)` allocates a zeroed vector. Use a literal length from 1 to 32,768. On boards each element occupies four bytes. Leave room for the rest of the stack and runtime.
+- `reward` adds `0.001 × amount` to every weight. `punish` subtracts the same quantity.
+- `mutate_lifecycle` resets weights whose magnitude is strictly below the threshold. Element `i` resets to `(i % 100) / 100`.
 
-### Deterministic Intelligence
-- First-class reinforcement learning semantics (`reward`, `punish`, `mutate_lifecycle`)
-- Predictable, bounded execution
-- Compile-time guarantees where feasible
+These are simple update rules. The VM uses double precision and the embedded runtimes use single precision. Small differences can affect updates near a threshold. Quantized inference, model import and hard real-time guarantees remain future work.
 
-### Hardware Awareness
-- Peripheral-safe APIs (type-safe pin/register access)
-- Memory-region awareness
-- Real-time scheduling support
-- Target support: STM32F411 (working), ESP32-C3 (experimental), ESP32 / ESP32-S3 (blocked)
+## Build and inspect
 
-### Edge AI
-- Native tensor types with hardware-sized quantization
-- INT8/INT4 inference engine
-- Model import from TFLite / ONNX (planned)
+```sh
+cargo build --release --locked
+./target/release/ghc new my_project
+./target/release/ghc run my_project/src/main.ghost
+./target/release/ghc ir examples/learner.ghost
+./target/release/ghc llvm examples/learner.ghost --target esp32c3
+./target/release/ghc c examples/edge_ai.ghost
+```
 
-### Verification
-- Static timing analysis (WCET)
-- Stack depth analysis
-- Power estimation
-- Peripheral validation
-- Concurrency race detection
+Run embedded builds from a checkout that still contains the `runtime/` directory. For STM32F411, put LLVM tools (`llc`, `llvm-mc`, `llvm-objcopy`) and `arm-none-eabi-gcc` on your PATH.
+
+```sh
+./target/release/ghc build examples/edge_ai.ghost --target stm32f411
+```
+
+The default output directory is `examples/build/`. It contains the LLVM IR, object files, ELF and raw binary. Building does not flash a board.
+
+| Target | Backend | Verified here | Still to verify |
+| --- | --- | --- | --- |
+| Host | Rust VM | CLI, loops, tensor updates and simulated GPIO | Real peripherals require a board |
+| STM32F411 | LLVM Thumb-2 and ARM GCC | Linked ELF and raw binary | On-board timing and GPIO |
+| ESP32-C3 | LLVM RISC-V | RISC-V object generation | Linking with software floating point support, boot image and hardware |
+| ESP32 and ESP32-S3 | C and Espressif GCC | Generated C syntax and host-side learning logic | Xtensa toolchain, image creation and hardware |
+
+The Xtensa path needs Espressif GCC and `esptool.py`. Several peripheral functions are stubs, and board console output is limited. Check startup code, memory layout and pin mappings for your board before using firmware. The [language guide](docs/ghost_language_guide.md) includes design sketches as well as implemented features.
+
+## Verify a checkout
+
+```sh
+cargo test --locked
+./scripts/check-backends.sh
+```
+
+The second command needs a C compiler, Clang and LLVM tools. It checks all examples, runs generated C and LLVM against the same expected weights, and builds STM32 firmware when the ARM toolchain is available. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a mismatch.

@@ -1,10 +1,11 @@
 use crate::ast::*;
 use crate::ir::*;
-use crate::typecheck::SymbolTable;
+use crate::typecheck::{builtins_map, BuiltinInfo, SymbolTable};
 use std::collections::HashMap;
 
 pub struct IrBuilder {
     symbols: SymbolTable,
+    builtins: HashMap<&'static str, BuiltinInfo>,
     locals: HashMap<String, IrType>,
     loop_labels: Vec<String>,
     loop_count: usize,
@@ -15,6 +16,7 @@ impl IrBuilder {
     pub fn new(symbols: SymbolTable) -> Self {
         IrBuilder {
             symbols,
+            builtins: builtins_map(),
             locals: HashMap::new(),
             loop_labels: Vec::new(),
             loop_count: 0,
@@ -331,7 +333,15 @@ impl IrBuilder {
                     _ => format!("{:?}", callee),
                 };
                 let ir_args = args.iter().map(|a| self.lower_expr(a)).collect();
-                IrExpr::Call(name, ir_args, IrType::Infer)
+                let result = if self.symbols.tasks.contains_key(&name) {
+                    IrType::Void
+                } else {
+                    self.builtins
+                        .get(name.as_str())
+                        .map(|b| b.return_type.clone())
+                        .unwrap_or(IrType::Infer)
+                };
+                IrExpr::Call(name, ir_args, result)
             }
             Expr::MethodCall {
                 receiver,

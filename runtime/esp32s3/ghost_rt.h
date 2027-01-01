@@ -5,16 +5,15 @@
 #ifndef GHOST_RT_H
 #define GHOST_RT_H
 
-#include <stdint.h>
+#include "../ghost_common.h"
 
 /* ---- GPIO ---- */
-void    ghost_gpio_mode(int pin, int mode);
-void    ghost_gpio_set(int pin, int level);
-int     ghost_gpio_get(int pin);
+void    ghost_gpio_mode(uint32_t pin, uint8_t mode);
+void    ghost_gpio_set(uint32_t pin, uint8_t level);
+uint8_t ghost_gpio_get(uint32_t pin);
 
 /* ---- Timing ---- */
-void    ghost_wait_ms(uint32_t ms);
-uint32_t ghost_millis(void);
+uint64_t ghost_millis(void);
 
 /* ---- UART (debug console) ---- */
 void    uart_init_pins(int tx, int rx);

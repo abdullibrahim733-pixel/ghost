@@ -5,6 +5,18 @@
 /* SysTick timer for ghost_wait_ms */
 static volatile uint32_t sysTickCount = 0;
 
+/* Reset clock is the 16 MHz internal oscillator. Enable GPIO A-C and
+ * generate a 1 ms tick before the first Ghost task starts. */
+void ghost_init(void) {
+    volatile uint32_t *ahb1enr = (volatile uint32_t *)0x40023830u;
+    *ahb1enr |= 7u;
+    (void)*ahb1enr;
+    volatile uint32_t *systick = (volatile uint32_t *)0xE000E010u;
+    systick[1] = 16000u - 1u;
+    systick[2] = 0u;
+    systick[0] = 7u;
+}
+
 void SysTick_Handler(void)
 {
     sysTickCount++;
@@ -31,10 +43,8 @@ uint8_t ghost_gpio_get(uint32_t port_base, uint16_t pin)
     return (*idr >> pin) & 1;
 }
 
-/* Plasticity stubs — override with real implementations */
-void ghost_reward(float *weights, uint32_t len, float amount) { }
-void ghost_punish(float *weights, uint32_t len, float amount) { }
-void ghost_mutate_lifecycle(float *weights, uint32_t len, float threshold) { }
+/* Shared on-device learning rules */
+#include "../plasticity.h"
 
 /* HAL: GPIO */
 #define GPIOA_BASE 0x40020000UL
@@ -90,4 +100,4 @@ int print(void) { return 0; }
 int random(void) { return 42; }
 int random_int(int max) { return max / 2; }
 int tensor(int n) { return n; }
-int millis(void) { return 0; }
+int millis(void) { return (int)sysTickCount; }

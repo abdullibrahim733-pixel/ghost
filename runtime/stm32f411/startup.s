@@ -23,7 +23,7 @@ g_pfnVectors:
 .word Default_Handler      @ DebugMon
 .word 0                    @ Reserved
 .word Default_Handler      @ PendSV
-.word Default_Handler      @ SysTick
+.word SysTick_Handler      @ SysTick
 
 @ External interrupts (STM32F411)
 .rept 82
@@ -32,6 +32,7 @@ g_pfnVectors:
 .size g_pfnVectors, . - g_pfnVectors
 
 .section .text.Default_Handler,"ax",%progbits
+.thumb_func
 Default_Handler:
     b Default_Handler
 
@@ -65,6 +66,7 @@ Reset_Handler:
     bne .L_zero_loop
 
 .L_call_main:
+    bl ghost_init
     bl main
     b .
 

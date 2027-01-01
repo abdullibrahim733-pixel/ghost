@@ -71,7 +71,7 @@ pub struct BuiltinInfo {
     pub return_type: IrType,
 }
 
-fn builtins_map() -> HashMap<&'static str, BuiltinInfo> {
+pub(crate) fn builtins_map() -> HashMap<&'static str, BuiltinInfo> {
     let mut m = HashMap::new();
     let i32 = IrType::I32;
     let void = IrType::Void;
@@ -966,7 +966,17 @@ impl TypeChecker {
                             );
                         }
                     } else if let Some(bi) = builtin {
-                        if args.len() != bi.param_count {
+                        if id.name == "tensor"
+                            && args.len() == 1
+                            && !matches!(args[0], Expr::IntLit(1..=32768, _))
+                        {
+                            self.error_at(span, "tensor size must be a literal from 1 to 32768 (128 KiB of f32 storage)".into());
+                            return IrType::Infer;
+                        }
+                        // Both console functions accept any number of already checked arguments.
+                        if !matches!(id.name.as_str(), "print" | "println")
+                            && args.len() != bi.param_count
+                        {
                             self.error_at(
                                 span,
                                 format!(

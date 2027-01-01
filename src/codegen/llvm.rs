@@ -8,6 +8,7 @@ pub struct LlvmEmitter {
     string_map: HashMap<String, usize>,
     tensor_sizes: HashMap<String, usize>,
     global_vars: HashMap<String, String>,
+    allocations: String,
 }
 
 impl LlvmEmitter {
@@ -17,6 +18,7 @@ impl LlvmEmitter {
             string_map: HashMap::new(),
             tensor_sizes: HashMap::new(),
             global_vars: HashMap::new(),
+            allocations: String::new(),
         }
     }
 
@@ -183,11 +185,9 @@ impl LlvmEmitter {
     fn emit_global(&mut self, out: &mut String, g: &IrGlobal) {
         let lt = self.ir_type_to_llvm(&g.typ);
         let section = memory_region_section(&g.memory_region);
-        let mut attrs = format!("section \"{}\"", section);
-        if g.is_constant {
-            attrs.push_str(", readonly");
-        }
-        out.push_str(&format!("@{} = global {} ", g.name, lt));
+        let storage = if g.is_constant { "constant" } else { "global" };
+        self.global_vars.insert(g.name.clone(), g.name.clone());
+        out.push_str(&format!("@{} = {} {} ", g.name, storage, lt));
         if let Some(ref init) = g.init {
             let mut var_count = 0;
             let mut tmp = String::new();
@@ -197,8 +197,11 @@ impl LlvmEmitter {
         } else {
             out.push_str("zeroinitializer");
         }
-        out.push_str(&format!(", align {} ", g.typ.size_of().max(1)));
-        out.push_str(&format!("!{}\n\n", attrs));
+        out.push_str(&format!(
+            ", section \"{}\", align {}\n\n",
+            section,
+            g.typ.size_of().max(1)
+        ));
     }
 
     fn emit_function(&mut self, out: &mut String, f: &IrFunction) {
@@ -210,7 +213,7 @@ impl LlvmEmitter {
             .map(|p| format!("{} %{}.param", self.ir_type_to_llvm(&p.typ), p.name))
             .collect();
         out.push_str(&param_strs.join(", "));
-        out.push_str(") {\n");
+        out.push_str(") nounwind {\n");
 
         let mut var_count = 0;
 
@@ -228,14 +231,38 @@ impl LlvmEmitter {
             ));
         }
 
-        for stmt in &f.body {
-            self.emit_stmt(out, stmt, &mut var_count);
-        }
-
-        if ret_lt == "void" {
+        // Allocate locals once per call, even for declarations inside loops.
+        // Initialization still runs each time the declaration is reached.
+        self.tensor_sizes.clear();
+        self.allocations.clear();
+        let mut body = String::new();
+        let terminated = self.emit_block(&mut body, &f.body, &mut var_count);
+        out.push_str(&self.allocations);
+        out.push_str(&body);
+        if ret_lt == "void" && !terminated {
             out.push_str("  ret void\n");
         }
         out.push_str("}\n\n");
+    }
+
+    /// True if the current basic block already has a terminator.
+    fn emit_block(&mut self, out: &mut String, stmts: &[IrStmt], var_count: &mut usize) -> bool {
+        for stmt in stmts {
+            if let IrStmt::Block(nested) = stmt {
+                if self.emit_block(out, nested, var_count) {
+                    return true;
+                }
+                continue;
+            }
+            self.emit_stmt(out, stmt, var_count);
+            if matches!(
+                stmt,
+                IrStmt::Return(_) | IrStmt::Break(Some(_)) | IrStmt::Continue(Some(_))
+            ) {
+                return true;
+            }
+        }
+        false
     }
 
     fn emit_stmt(&mut self, out: &mut String, stmt: &IrStmt, var_count: &mut usize) {
@@ -262,16 +289,17 @@ impl LlvmEmitter {
                         if let IrExpr::ConstInt(n, _) = &args[0] {
                             let n = *n as usize;
                             self.tensor_sizes.insert(name.clone(), n);
+                            self.allocations
+                                .push_str(&format!("  %{name} = alloca [{n} x float], align 4\n"));
                             out.push_str(&format!(
-                                "  %{} = alloca [{} x float], align 4\n",
-                                name, n
+                                "  store [{n} x float] zeroinitializer, ptr %{name}, align 4\n"
                             ));
                             return;
                         }
                     }
                 }
                 let lt = self.ir_type_to_llvm(typ);
-                out.push_str(&format!(
+                self.allocations.push_str(&format!(
                     "  %{} = alloca {}, align {}\n",
                     name,
                     lt,
@@ -307,15 +335,13 @@ impl LlvmEmitter {
                     cond_val, then_label, else_label
                 ));
                 out.push_str(&format!("{}:\n", then_label));
-                for s in then_body {
-                    self.emit_stmt(out, s, var_count);
+                if !self.emit_block(out, then_body, var_count) {
+                    out.push_str(&format!("  br label %{}\n", end_label));
                 }
-                out.push_str(&format!("  br label %{}\n", end_label));
                 out.push_str(&format!("{}:\n", else_label));
-                for s in else_body {
-                    self.emit_stmt(out, s, var_count);
+                if !self.emit_block(out, else_body, var_count) {
+                    out.push_str(&format!("  br label %{}\n", end_label));
                 }
-                out.push_str(&format!("  br label %{}\n", end_label));
                 out.push_str(&format!("{}:\n", end_label));
             }
             IrStmt::Loop(label, body) => {
@@ -326,10 +352,9 @@ impl LlvmEmitter {
                 out.push_str(&format!("{}:\n", header));
                 out.push_str(&format!("  br label %{}\n", body_label));
                 out.push_str(&format!("{}:\n", body_label));
-                for s in body {
-                    self.emit_stmt(out, s, var_count);
+                if !self.emit_block(out, body, var_count) {
+                    out.push_str(&format!("  br label %{}\n", header));
                 }
-                out.push_str(&format!("  br label %{}\n", header));
                 out.push_str(&format!("{}:\n", end_label));
             }
             IrStmt::Return(Some(val)) => {
@@ -340,7 +365,7 @@ impl LlvmEmitter {
                 out.push_str("  ret void\n");
             }
             IrStmt::Wait(duration, _) => {
-                out.push_str(&format!("  call void @ghost_wait_ms(i64 {})\n", duration));
+                out.push_str(&format!("  call void @ghost_wait_ms(i32 {})\n", duration));
             }
             IrStmt::Reward(target, _, amount) => {
                 let (ptr, len) = self.tensor_target_addr(out, var_count, target);
@@ -384,7 +409,11 @@ impl LlvmEmitter {
                     self.emit_stmt(out, s, var_count);
                 }
             }
-            IrStmt::Break(_) | IrStmt::Continue(_) | IrStmt::Nop => {}
+            IrStmt::Break(Some(label)) => out.push_str(&format!("  br label %{}.end\n", label)),
+            IrStmt::Continue(Some(label)) => {
+                out.push_str(&format!("  br label %{}.header\n", label))
+            }
+            IrStmt::Break(None) | IrStmt::Continue(None) | IrStmt::Nop => {}
         }
     }
 
@@ -523,19 +552,22 @@ impl LlvmEmitter {
                         )
                     })
                     .collect();
+                // Bare-metal console stubs have no parameters. Argument side effects ran above.
+                let args = if matches!(name.as_str(), "print" | "println") {
+                    String::new()
+                } else {
+                    arg_strs.join(", ")
+                };
                 let ret_lt = self.ir_expr_to_llvm_type(expr);
                 if ret_lt == "void" {
-                    out.push_str(&format!("  call void @{}({})\n", name, arg_strs.join(", ")));
+                    out.push_str(&format!("  call void @{}({})\n", name, args));
                     String::new()
                 } else {
                     let tmp = format!("%call.{}", *var_count);
                     *var_count += 1;
                     out.push_str(&format!(
                         "  {} = call {} @{}({})\n",
-                        tmp,
-                        ret_lt,
-                        name,
-                        arg_strs.join(", ")
+                        tmp, ret_lt, name, args
                     ));
                     tmp
                 }
@@ -704,24 +736,30 @@ pub fn emit(module: &IrModule, target: &Target) -> String {
     out.push_str(&format!("target triple = \"{}\"\n", triple));
     out.push_str("\n");
 
-    out.push_str("declare i32 @println(...)\n");
-    out.push_str("declare i32 @print(...)\n");
-    out.push_str("declare i32 @random(...)\n");
-    out.push_str("declare i32 @random_int(...)\n");
-    out.push_str("declare i32 @tensor(...)\n");
-    out.push_str("declare i32 @millis(...)\n");
-    out.push_str("declare i32 @gpio_mode(...)\n");
-    out.push_str("declare i32 @gpio_write(...)\n");
-    out.push_str("declare i32 @gpio_read(...)\n");
-    out.push_str("declare i32 @i2c_init(...)\n");
-    out.push_str("declare i32 @i2c_write(...)\n");
-    out.push_str("declare i32 @i2c_read(...)\n");
-    out.push_str("declare i32 @spi_init(...)\n");
-    out.push_str("declare i32 @spi_transfer(...)\n");
-    out.push_str("declare i32 @uart_init(...)\n");
-    out.push_str("declare i32 @uart_write(...)\n");
-    out.push_str("declare i32 @uart_read(...)\n");
-    out.push_str("declare void @ghost_wait_ms(i64)\n");
+    // Share return types with the front end and emit in a reproducible order.
+    let mut builtins: Vec<_> = crate::typecheck::builtins_map().into_iter().collect();
+    builtins.sort_unstable_by_key(|(name, _)| *name);
+    for (name, info) in builtins {
+        if matches!(
+            name,
+            "ghost_wait_ms"
+                | "ghost_reward"
+                | "ghost_punish"
+                | "ghost_mutate_lifecycle"
+                | "ghost_tensor_show"
+        ) || module.functions.iter().any(|f| f.name == name)
+        {
+            continue;
+        }
+        let ret = emitter.ir_type_to_llvm(&info.return_type);
+        let params = if matches!(name, "print" | "println") {
+            ""
+        } else {
+            "..."
+        };
+        out.push_str(&format!("declare {ret} @{name}({params})\n"));
+    }
+    out.push_str("declare void @ghost_wait_ms(i32)\n");
     out.push_str("declare void @ghost_reward(ptr, i32, float)\n");
     out.push_str("declare void @ghost_punish(ptr, i32, float)\n");
     out.push_str("declare void @ghost_mutate_lifecycle(ptr, i32, float)\n");

@@ -315,8 +315,8 @@ impl Vm {
                 ControlFlow::Continue => {
                     i += 1;
                 }
-                ControlFlow::Break => {
-                    return ControlFlow::Break;
+                cf @ (ControlFlow::Break | ControlFlow::NextIteration) => {
+                    return cf;
                 }
                 cf @ ControlFlow::Return(_) => {
                     return cf;
@@ -368,7 +368,7 @@ impl Vm {
                 ControlFlow::Continue
             }
             IrStmt::Break(_) => ControlFlow::Break,
-            IrStmt::Continue(_) => ControlFlow::Continue,
+            IrStmt::Continue(_) => ControlFlow::NextIteration,
             IrStmt::Return(Some(expr)) => {
                 let val = self.eval_ir_expr(expr, &self.current_locals());
                 ControlFlow::Return(Some(val))
@@ -693,7 +693,7 @@ impl Vm {
                     .enumerate()
                     .map(|(i, w)| {
                         if w.abs() < threshold {
-                            (i as f64 * 0.01).fract()
+                            (i % 100) as f64 / 100.0
                         } else {
                             *w
                         }
@@ -710,6 +710,7 @@ impl Vm {
 
 #[derive(Debug)]
 enum ControlFlow {
+    NextIteration,
     Continue,
     Break,
     Return(Option<Value>),

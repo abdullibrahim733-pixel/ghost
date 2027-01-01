@@ -18,7 +18,7 @@ impl Target {
             "stm32f411" | "stm32f4" => Some(Target::Stm32f411),
             "esp32s3" => Some(Target::Esp32s3),
             "esp32" => Some(Target::Esp32),
-            "esp32c3" | "esp32c6" => Some(Target::Esp32c3),
+            "esp32c3" => Some(Target::Esp32c3),
             _ => None,
         }
     }

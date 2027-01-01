@@ -40,10 +40,8 @@ uint8_t ghost_gpio_get(uint32_t pin)
     return (*gpio_in >> pin) & 1;
 }
 
-/* Plasticity stubs — override with real implementations */
-void ghost_reward(float *weights, uint32_t len, float amount) { }
-void ghost_punish(float *weights, uint32_t len, float amount) { }
-void ghost_mutate_lifecycle(float *weights, uint32_t len, float threshold) { }
+/* Shared on-device learning rules */
+#include "../plasticity.h"
 
 /* HAL: GPIO */
 int gpio_mode(int pin, int mode) {

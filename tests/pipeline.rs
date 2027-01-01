@@ -1,0 +1,111 @@
+use ghc::{compile_full, run};
+use std::{fs, process::Command};
+
+const LEARN: &str = include_str!("../templates/main.ghost");
+const EDGE: &str = include_str!("../examples/edge_ai.ghost");
+
+#[test]
+fn all_examples_pass_the_front_end() {
+    for file in fs::read_dir("examples").unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "ghost") {
+            let src = fs::read_to_string(&path).unwrap();
+            compile_full(&src, "main", "esp32s3")
+                .unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        }
+    }
+}
+
+#[test]
+fn scaffold_runs_without_hardware() {
+    assert_eq!(run(LEARN, "main", false).unwrap().plasticity_steps, 2);
+    assert!(run(LEARN, "missing", false).is_err());
+}
+
+#[test]
+fn printing_preserves_utf8_and_other_builtins_still_check_arity() {
+    let src = "async task main()\n    print(\"→\", 1)\n    println()\n";
+    assert!(compile_full(src, "main", "stm32f411")
+        .unwrap()
+        .llvm_ir
+        .contains(r"\e2\86\92"));
+    assert!(run("async task main()\n    gpio_write(5)\n", "main", false).is_err());
+}
+
+#[test]
+fn only_positive_fixed_tensor_sizes_are_accepted() {
+    for size in ["0", "-1", "1.5", "32769", "random_int(8)"] {
+        let src = format!("async task main()\n    let w = tensor({size})\n");
+        assert!(compile_full(&src, "main", "stm32f411").is_err(), "{size}");
+    }
+}
+
+#[test]
+fn loop_control_and_weight_initialization_agree() {
+    let src = r#"async task main()
+    let w = tensor(3)
+    changeable i = 0
+    loop
+        i = i + 1
+        if i == 1
+            continue
+        if i == 4
+            break
+        reward w by 0.5
+"#;
+    assert_eq!(run(src, "main", false).unwrap().plasticity_steps, 2);
+    let output = compile_full(src, "main", "stm32f411").unwrap();
+    assert!(output.c_code.contains("float w[3] = {0};"));
+    assert!(output.llvm_ir.contains("store [3 x float] zeroinitializer"));
+    assert!(output.llvm_ir.contains("br label %loop_0.end"));
+    assert_eq!(output.llvm_ir.matches("br label %loop_0.header").count(), 3);
+    assert!(!output.llvm_ir.contains("br label %loop_0.end\n  br"));
+}
+
+#[test]
+fn targets_are_explicit_and_loop_locals_have_a_fixed_stack_slot() {
+    for (target, triple) in [
+        ("stm32f411", "thumbv7em-none-eabi"),
+        ("esp32c3", "riscv32-unknown-none-elf"),
+        ("esp32", "xtensa-esp32-none-elf"),
+        ("esp32s3", "xtensa-esp32s3-none-elf"),
+    ] {
+        let out = compile_full(EDGE, "main", target).unwrap();
+        assert_eq!(out.target, triple);
+        assert!(out
+            .llvm_ir
+            .split_once("loop_0.body:")
+            .unwrap()
+            .0
+            .contains("%sensor = alloca"));
+        assert!(out.llvm_ir.contains("@ghost_wait_ms(i32 200)"));
+    }
+    assert!(compile_full(EDGE, "main", "typo").is_err());
+    assert!(compile_full(EDGE, "main", "esp32c6").is_err());
+}
+
+#[test]
+fn cli_runs_sensor_demo_and_reports_all_learning_steps() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ghc"))
+        .args(["run", "examples/edge_ai.ghost"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Learning complete!"));
+    assert_eq!(stdout.matches("→").count(), 5);
+    assert!(stdout.contains("plasticity steps: 10"));
+}
+
+#[test]
+fn vm_matches_the_embedded_learning_fixture() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ghc"))
+        .args(["run", "tests/learning.ghost", "--entry", "train"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("[0.25, 0.25, 0.25]"));
+    assert!(stdout.contains("[0.0, 0.01, 0.02]"));
+    assert!(stdout.contains("plasticity steps: 3"));
+}

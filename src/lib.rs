@@ -33,7 +33,8 @@ pub fn compile_full(
     let mut builder = ir_builder::IrBuilder::new(symbols);
     let ir_module = builder.lower(&program);
 
-    let target = Target::from_str(target).unwrap_or(Target::Stm32f411);
+    let target =
+        Target::from_str(target).ok_or_else(|| vec![format!("unknown target '{target}'")])?;
 
     let llvm_ir = codegen::emit_llvm(&ir_module, &target);
     let c_code = codegen::emit_c(&ir_module);
@@ -65,6 +66,9 @@ pub fn run(source: &str, entry: &str, verbose: bool) -> Result<RunResult, Vec<St
     let mut builder = ir_builder::IrBuilder::new(symbols);
     let ir_module = builder.lower(&program);
 
+    if !ir_module.functions.iter().any(|f| f.name == entry) {
+        return Err(vec![format!("entry point '{entry}' not found")]);
+    }
     vm::set_verbose(verbose);
     let mut vm = Vm::new();
     vm.load_module(&ir_module);
@@ -90,7 +94,8 @@ pub fn compile_to_binary(
     out_dir: &std::path::Path,
     opt_level: u8,
 ) -> Result<CompileResult, Vec<String>> {
-    let target = Target::from_str(target).unwrap_or(Target::Stm32f411);
+    let target =
+        Target::from_str(target).ok_or_else(|| vec![format!("unknown target '{target}'")])?;
     codegen::compile::compile_to_binary(ir_module, &target, name, out_dir, opt_level)
         .map_err(|e| vec![e])
 }

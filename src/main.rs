@@ -198,7 +198,13 @@ fn main() {
                                     fs::metadata(&cr.elf_path).map(|m| m.len()).unwrap_or(0);
 
                                 if let Some(out) = out_path {
-                                    fs::copy(&cr.bin_path, &out).unwrap();
+                                    // A requested name can already be the linker's output.
+                                    if out.canonicalize().ok() != cr.bin_path.canonicalize().ok() {
+                                        if let Err(err) = fs::copy(&cr.bin_path, &out) {
+                                            eprintln!("cannot write {}: {err}", out.display());
+                                            process::exit(1);
+                                        }
+                                    }
                                     println!(
                                         "✓ built {} ({}, {} bytes)",
                                         out.display(),
@@ -363,7 +369,7 @@ fn main() {
                         }
                     }
                 }
-                "esp32c3" | "esp32c6" => {
+                "esp32c3" => {
                     println!("flashing {} to ESP32-C3 via esptool", input.display());
 
                     let mut cmd = process::Command::new("esptool.py");
@@ -481,7 +487,7 @@ fn main() {
             };
             match ghc::compile_full(&source, "main", "stm32f411") {
                 Ok(result) => {
-                    println!("{}", result.c_code);
+                    print!("{}", result.c_code);
                 }
                 Err(errors) => {
                     for err in &errors {

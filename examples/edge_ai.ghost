@@ -5,6 +5,7 @@
 
 async task main()
     let weights = tensor(3)
+    gpio_mode(5, 1)
     changeable epoch = 0
 
     println("Edge AI Sensor Learning Demo")

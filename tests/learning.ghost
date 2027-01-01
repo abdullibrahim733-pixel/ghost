@@ -1,0 +1,8 @@
+# Test reward, punishment and selective reinitialization with exact values.
+async task train()
+    let weights = tensor(3)
+    reward weights by 500.0
+    punish weights by 250.0
+    weights.show()
+    mutate_lifecycle weights by 0.5
+    weights.show()

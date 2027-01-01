@@ -412,29 +412,31 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn read_string(&mut self, start: usize, start_col: usize, quote: u8) -> Option<Token> {
-        let mut s = String::new();
+        let mut s = Vec::new();
         loop {
             match self.advance() {
                 None | Some(b'\n') => {
                     return Some(self.error_token(start, "unterminated string literal", start_col))
                 }
                 Some(b'\\') => match self.advance() {
-                    Some(b'n') => s.push('\n'),
-                    Some(b't') => s.push('\t'),
-                    Some(b'r') => s.push('\r'),
-                    Some(b'0') => s.push('\0'),
-                    Some(b'\\') => s.push('\\'),
-                    Some(b'"') => s.push('"'),
-                    Some(b'\'') => s.push('\''),
-                    Some(c) => s.push(c as char),
+                    Some(b'n') => s.push(b'\n'),
+                    Some(b't') => s.push(b'\t'),
+                    Some(b'r') => s.push(b'\r'),
+                    Some(b'0') => s.push(b'\0'),
+                    Some(b'\\') => s.push(b'\\'),
+                    Some(b'"') => s.push(b'"'),
+                    Some(b'\'') => s.push(b'\''),
+                    Some(c) => s.push(c),
                     None => return Some(self.error_token(start, "unterminated string", start_col)),
                 },
                 Some(c) if c == quote => break,
-                Some(c) => s.push(c as char),
+                Some(c) => s.push(c),
             }
         }
         Some(Token {
-            kind: TokenKind::StringLit(s),
+            kind: TokenKind::StringLit(
+                String::from_utf8(s).expect("UTF-8 source with ASCII escapes"),
+            ),
             span: Span::new(start, self.pos, self.line, start_col),
         })
     }

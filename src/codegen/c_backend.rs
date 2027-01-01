@@ -88,7 +88,7 @@ impl CBackend {
         }
 
         out.push_str("    return;\n");
-        out.push_str("}\n\n");
+        out.push_str("}\n");
     }
 
     fn emit_stmt(&mut self, out: &mut String, stmt: &IrStmt, indent: usize) {
@@ -113,7 +113,7 @@ impl CBackend {
                         if let IrExpr::ConstInt(n, _) = &args[0] {
                             let n = *n as usize;
                             self.tensor_sizes.insert(name.clone(), n);
-                            out.push_str(&format!("{}float {}[{}];\n", ind, name, n));
+                            out.push_str(&format!("{}float {}[{}] = {{0}};\n", ind, name, n));
                             return;
                         }
                     }
@@ -268,7 +268,7 @@ fn ir_expr_to_c(expr: &IrExpr) -> String {
             } else if n.is_nan() {
                 "NAN".to_string()
             } else {
-                format!("{}f", n)
+                format!("{:?}f", n)
             }
         }
         IrExpr::ConstBool(b) => {
@@ -278,7 +278,16 @@ fn ir_expr_to_c(expr: &IrExpr) -> String {
                 "false".to_string()
             }
         }
-        IrExpr::ConstString(s) => format!("\"{}\"", s.escape_default()),
+        IrExpr::ConstString(s) => format!(
+            "\"{}\"",
+            s.as_bytes()
+                .iter()
+                .map(|b| match b {
+                    b' '..=b'~' if !matches!(b, b'"' | b'\\') => (*b as char).to_string(),
+                    _ => format!("\\{:03o}", b),
+                })
+                .collect::<String>()
+        ),
         IrExpr::Var(name, _) => name.clone(),
         IrExpr::Binary(op, left, right, _) => {
             let l = ir_expr_to_c(left);
@@ -321,6 +330,14 @@ fn ir_expr_to_c(expr: &IrExpr) -> String {
         }
         IrExpr::Call(name, args, _) => {
             let arg_strs: Vec<String> = args.iter().map(|a| ir_expr_to_c(a)).collect();
+            // Board console stubs take no arguments. Keep argument side effects.
+            if matches!(name.as_str(), "print" | "println") && !args.is_empty() {
+                let effects = arg_strs
+                    .iter()
+                    .map(|a| format!("(void)({a})"))
+                    .collect::<Vec<_>>();
+                return format!("({}, {}())", effects.join(", "), name);
+            }
             format!("{}({})", name, arg_strs.join(", "))
         }
         IrExpr::MethodCall(recv, method, args, _) => {

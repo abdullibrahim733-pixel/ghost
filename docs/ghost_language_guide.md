@@ -1,6 +1,6 @@
 # Ghost Language Guide v0.1
 
-> Embedded edge AI language with built-in plasticity (on-device reinforcement learning)
+> This guide includes proposed language features. See the [tested examples and target matrix](../README.md) for current implementation coverage.
 
 ## Table of Contents
 
@@ -53,28 +53,15 @@ Ghost treats hardware peripherals as **first-class language constructs**, not li
 
 ## Installation
 
-### Prerequisites
-
-- Rust 1.70+
-- LLVM 19+ with ARM target support (`llvm-config`, `llc`)
-- For embedded development: `arm-none-eabi-gcc`, `openocd`
-
-### Build from Source
+The host VM requires stable Rust and Cargo. The [build instructions](../README.md#build-and-inspect) list optional cross-compilers.
 
 ```bash
-git clone <repo> ghost
+git clone https://github.com/abdullibrahim733-pixel/ghost.git
 cd ghost
-cargo build --release
-sudo cp target/release/ghc /usr/local/bin/
-```
-
-### Verify Installation
-
-```bash
+cargo build --locked --release
+export PATH="$PWD/target/release:$PATH"
 ghc --version
 ```
-
----
 
 ## Getting Started
 
@@ -99,11 +86,7 @@ ghc run src/main.ghost
 ghc build src/main.ghost --target stm32f411
 ```
 
-### Flash to Device
-
-```bash
-ghc flash output.bin --target stm32f411 --port /dev/ttyACM0
-```
+The ELF and raw binary are written to `src/build/`. The flash command is experimental. Check the board, image format and memory layout with the vendor tooling before writing firmware.
 
 ### Debug with Token Dump
 
@@ -370,7 +353,7 @@ run sensor_task()
 run logger_task(data)
 ```
 
-The `run` statement spawns an async task. Tasks run concurrently in the VM. On embedded targets, tasks can map to interrupt-driven execution or a cooperative scheduler.
+The VM executes a task invoked through `run` synchronously. A task that never returns prevents its caller from continuing. Concurrent scheduling remains experimental.
 
 #### Wait (Delay)
 
@@ -380,68 +363,20 @@ wait 500    # wait 500 milliseconds
 
 ### Plasticity (AI Learning)
 
-Ghost's unique feature: **on-device reinforcement learning** with language-level primitives.
-
-#### Reward
+The [sensor demo](../examples/edge_ai.ghost) combines branching with three in-place updates. Each reward adds 0.001 times the amount to every weight. Each punishment subtracts the same quantity. A lifecycle update replaces weights below the absolute threshold with their index modulo 100 divided by 100. Activation-specific updates remain planned.
 
 ```ghost
-# Reward a tensor (strengthen weights)
-reward model_weights by 0.5
-
-# Reward with activation matching
-reward neuron matching_pathways_for input_signal by 0.1
+# Test reward, punishment and selective reinitialization with exact values.
+async task train()
+    let weights = tensor(3)
+    reward weights by 500.0
+    punish weights by 250.0
+    weights.show()
+    mutate_lifecycle weights by 0.5
+    weights.show()
 ```
 
-Increases tensor weights by `learning_rate * amount`, simulating positive reinforcement.
-
-#### Punish
-
-```ghost
-# Punish a tensor (weaken weights)
-punish model_weights by 0.1
-
-# Punish with activation matching
-punish neuron matching_pathways_for error_signal by 0.05
-```
-
-Decreases tensor weights by `learning_rate * amount`, simulating negative reinforcement.
-
-#### Mutate Lifecycle
-
-```ghost
-# Prune and reinitialize small weights
-mutate_lifecycle model_weights by 0.01
-```
-
-Weights with absolute value below the threshold are reinitialized (pruned and regrown), mimicking neuroplasticity.
-
-#### Complete Learning Loop
-
-```ghost
-async task main()
-    let weights = tensor(4)
-    changeable epoch = 0
-
-    loop
-        if epoch >= 100
-            break
-
-        # Forward pass
-        let prediction = predict(weights, input_data)
-        let error = target - prediction
-
-        # Learning step
-        if error > 0.01
-            reward weights by error
-        else
-            punish weights by 0.01
-
-        # Structural plasticity
-        mutate_lifecycle weights by 0.05
-
-        epoch = epoch + 1
-        wait 10
-```
+Run `ghc run tests/learning.ghost --entry train` from the repository root. The two outputs are `[0.25, 0.25, 0.25]` and `[0.0, 0.01, 0.02]`.
 
 ### Built-in Functions
 
@@ -452,7 +387,7 @@ async task main()
 | `read_line` | `read_line() -> string` | Read a line from stdin |
 | `random` | `random() -> f64` | Random float in [0, 1) |
 | `random_int` | `random_int(max: i64) -> i64` | Random integer in [0, max) |
-| `tensor` | `tensor(dim1, dim2, ...) -> tensor` | Create a zero-initialized tensor |
+| `tensor` | `tensor(n) -> tensor` | Create a zeroed vector with a literal size from 1 to 32,768 |
 
 **Tensor Methods:**
 
@@ -512,12 +447,14 @@ Options:
 
 ## Targets & Hardware
 
-### Supported Targets
+### Target backends
 
-| Target | Triple | CPU | Memory |
+| Target | Triple | CPU | Build path |
 |---|---|---|---|
-| `stm32f411` | `thumbv7em-none-eabi` | Cortex-M4 | 512K Flash, 128K SRAM |
-| `esp32s3` | `xtensa-esp32s3-none-elf` | Xtensa LX7 | 512K SRAM, 16MB PSRAM |
+| `stm32f411` | `thumbv7em-none-eabi` | Cortex-M4 | LLVM and ARM GCC |
+| `esp32c3` | `riscv32-unknown-none-elf` | RISC-V | LLVM, experimental |
+| `esp32` | `xtensa-esp32-none-elf` | Xtensa LX6 | C and Espressif GCC, experimental |
+| `esp32s3` | `xtensa-esp32s3-none-elf` | Xtensa LX7 | C and Espressif GCC, experimental |
 
 ### Memory Architecture
 
@@ -608,13 +545,13 @@ Development is organized around four strategic pillars:
 - **Planned:** Formal WCET guarantees for RL update loops
 
 ### Hardware Awareness
-- **Working:** STM32F411 full pipeline (binary output, flash)
+- **Build tested** on STM32F411 through ELF and binary generation. Hardware testing is pending.
 - **Experimental:** ESP32-C3 (RISC-V codegen, linker pipeline)
-- **Blocked:** ESP32 / ESP32-S3 (Xtensa — needs Espressif LLVM fork)
+- **Experimental** ESP32 and ESP32-S3 use the C backend with Espressif GCC.
 - **Planned:** Peripheral-safe HAL (GPIO, I2C, SPI, UART, timers, ADC), real-time task scheduling, SVD-driven chip models
 
 ### Edge AI
-- **Working:** `tensor<T, N>` type with dynamic shape, host-side training loop in VM
+- **Working:** fixed-length weight vectors, host-side training loop in VM
 - **Planned:** INT8/INT4 quantization engine, TFLite model import, ONNX model import, flash-deployed inference
 
 ### Verification

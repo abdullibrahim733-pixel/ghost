@@ -6,7 +6,7 @@
  * UART0 for debug (base: 0x60000000)
  */
 
-#include <stdint.h>
+#include "ghost_rt.h"
 #include <stdbool.h>
 
 /* =============================================================
@@ -448,11 +448,9 @@ void st7789_draw_pixel(uint16_t x, uint16_t y, uint16_t color)
 }
 
 /* =============================================================
- * Plasticity stubs — override with real implementations
+ * Shared on-device learning rules
  * ============================================================= */
-void ghost_reward(float *weights, uint32_t len, float amount) { }
-void ghost_punish(float *weights, uint32_t len, float amount) { }
-void ghost_mutate_lifecycle(float *weights, uint32_t len, float threshold) { }
+#include "../plasticity.h"
 
 /* =============================================================
  * Tensor debug print
@@ -496,3 +494,8 @@ int millis(void) { return (int)ghost_millis(); }
 
 /* Weak main — allows user code to override */
 __attribute__((weak)) int main(void) { return 0; }
+
+
+int gpio_mode(int pin, int mode) { ghost_gpio_mode(pin, mode); return 0; }
+int gpio_write(int pin, int val) { ghost_gpio_set(pin, val); return 0; }
+int gpio_read(int pin) { return ghost_gpio_get(pin); }
