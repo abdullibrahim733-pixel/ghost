@@ -144,7 +144,6 @@ fn console_output_uses_the_type_of_each_argument() {
         .contains("ghost_print(7), ghost_print(0.5f), println()"));
 }
 
-/// Separate processes, because the C library keeps one learner per program.
 #[test]
 fn ghost_program_learns_raw_signals_from_reward() {
     for _ in 0..5 {
@@ -197,4 +196,23 @@ fn llvm_backend_keeps_signs_and_uses_float_instructions() {
         assert!(out.llvm_ir.contains(text), "{text}\n{}", out.llvm_ir);
     }
     assert!(out.c_code.contains("float y = "), "{}", out.c_code);
+}
+
+#[test]
+fn each_run_starts_without_a_learner() {
+    let train = r#"async task main()
+    brain_init(8, 2)
+    changeable full = 0
+    loop
+        if full == 1
+            break
+        full = brain_sample(5)
+"#;
+    let act = r#"async task main()
+    let w = tensor(3)
+    if brain_act() == -2
+        reward w by 1.0
+"#;
+    run(train, "main", false).unwrap();
+    assert_eq!(run(act, "main", false).unwrap().plasticity_steps, 1);
 }

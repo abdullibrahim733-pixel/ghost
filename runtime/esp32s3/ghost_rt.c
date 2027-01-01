@@ -271,11 +271,19 @@ void spi_write_bytes(int mosi, int miso, int sck, const uint8_t *data, int len)
 #define UART_FIFO      (*(volatile uint32_t *)(UART_BASE + 0x00))
 #define UART_STATUS    (*(volatile uint32_t *)(UART_BASE + 0x1C))
 
-/* The boot ROM already runs UART0 at 115200 baud on GPIO43/44. */
+/* The boot ROM already runs UART0 at 115200 baud on GPIO43/44. Other pins are
+ * connected through the GPIO matrix. Invalid pins are ignored. */
 void uart_init_pins(int tx, int rx)
 {
-    (void)tx;
-    (void)rx;
+    if (tx != 43 && tx >= 0 && tx <= 48) {
+        ghost_gpio_set((uint32_t)tx, 1); /* idle level: no false start bit */
+        ghost_gpio_mode((uint32_t)tx, 1);
+        REG(GPIO_BASE + 0x554u + 4u * (uint32_t)tx) = 12u; /* U0TXD */
+    }
+    if (rx != 44 && rx >= 0 && rx <= 48) {
+        ghost_gpio_mode((uint32_t)rx, 2);
+        REG(GPIO_BASE + 0x184u) = (1u << 7) | (uint32_t)rx; /* U0RXD */
+    }
 }
 
 void uart_putc(char c)

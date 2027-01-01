@@ -1,9 +1,15 @@
 #include "ghost_brain.h"
 #include "ghost_learn.h"
 
-static ghost_learner learner;
-static int16_t window_buffer[GHOST_MAX_WINDOW];
-static uint32_t filled, window_size;
+/* The host VM defines this as _Thread_local, so programs running on different
+ * threads do not share a learner. */
+#ifndef GHOST_BRAIN_STORAGE
+#define GHOST_BRAIN_STORAGE
+#endif
+
+static GHOST_BRAIN_STORAGE ghost_learner learner;
+static GHOST_BRAIN_STORAGE int16_t window_buffer[GHOST_MAX_WINDOW];
+static GHOST_BRAIN_STORAGE uint32_t filled, window_size;
 
 int brain_init(int window, int actions) {
     filled = window_size = 0;

@@ -24,6 +24,18 @@ void ghost_print_int(int v) {
     print_digits(v < 0 ? 0u - (uint32_t)v : (uint32_t)v, 1);
 }
 
+void ghost_print_u64(uint64_t v) {
+    char buf[20];
+    int n = 0;
+    do { buf[n++] = (char)('0' + (int)(v % 10u)); v /= 10u; } while (v);
+    while (n) ghost_putc(buf[--n]);
+}
+
+void ghost_print_i64(int64_t v) {
+    if (v < 0) ghost_putc('-');
+    ghost_print_u64(v < 0 ? 0u - (uint64_t)v : (uint64_t)v);
+}
+
 /* Six decimals, like the host VM. Huge values are marked, not wrapped. */
 void ghost_print_float(float v) {
     if (v != v) { ghost_print_str("nan"); return; }

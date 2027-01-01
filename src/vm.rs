@@ -98,6 +98,9 @@ type BuiltinFn = fn(&[Value]) -> Value;
 
 impl Vm {
     pub fn new() -> Self {
+        // Drop any learner left by an earlier program on this thread. Zero sizes
+        // are rejected, which leaves the library uninitialised.
+        unsafe { brain_init(0, 0) };
         let mut builtins: HashMap<String, BuiltinFn> = HashMap::new();
         builtins.insert("print".to_string(), |args| {
             for a in args {
@@ -790,7 +793,10 @@ fn eval_binary_op(op: &IrBinOp, left: &Value, right: &Value) -> Value {
 
 fn eval_unary_op(op: &IrUnOp, val: &Value) -> Value {
     match op {
-        IrUnOp::Neg => Value::Float(-val.as_float()),
+        IrUnOp::Neg => match val {
+            Value::Int(n) => Value::Int(n.wrapping_neg()),
+            _ => Value::Float(-val.as_float()),
+        },
         IrUnOp::Not => Value::Bool(val.as_float() == 0.0),
         IrUnOp::BitNot => Value::Int(!val.as_int()),
     }

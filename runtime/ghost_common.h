@@ -19,9 +19,14 @@ int print(void);
 int println(void);
 void ghost_print_str(const char *s);
 void ghost_print_int(int v);
+void ghost_print_i64(int64_t v);
+void ghost_print_u64(uint64_t v);
 void ghost_print_float(float v);
 #define ghost_print(v) _Generic((v), \
     char *: ghost_print_str, const char *: ghost_print_str, \
     float: ghost_print_float, double: ghost_print_float, \
+    long: ghost_print_i64, long long: ghost_print_i64, \
+    unsigned: ghost_print_u64, unsigned long: ghost_print_u64, \
+    unsigned long long: ghost_print_u64, \
     default: ghost_print_int)(v)
 #endif

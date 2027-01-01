@@ -320,7 +320,13 @@ impl IrBuilder {
                 IrExpr::Binary(ir_op, Box::new(l), Box::new(r), typ)
             }
             Expr::UnOp { op, expr, .. } => {
-                let e = self.lower_expr(expr.as_ref());
+                let e = match self.lower_expr(expr.as_ref()) {
+                    // Literals are i32 by default, which would cut this one.
+                    IrExpr::ConstInt(n, _) if n > i32::MAX as i64 => {
+                        IrExpr::ConstInt(n, IrType::I64)
+                    }
+                    e => e,
+                };
                 let typ = self.expr_type(&e);
                 IrExpr::Unary(self.lower_unop(op), Box::new(e), typ)
             }

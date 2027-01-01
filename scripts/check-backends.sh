@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run from the checkout. No connected board or flashing tools required.
-# Independent checks run at the same time; each prints its output when done.
+# Independent checks run at the same time; output follows in a fixed order. A check
+# that lacks its tools returns 77 and is listed as skipped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -21,15 +22,19 @@ learning_library() {
     done
 }
 
-stm32_registers() {
-    [[ $(uname -s) == Linux ]] || { echo "Skipping STM32 register tests (Linux only)"; return 0; }
+driver_registers() {
+    [[ $(uname -s) == Linux ]] || { echo "Skipping register tests (Linux only)"; return 77; }
     for board in BOARD_BLACKPILL BOARD_NUCLEO; do
         cc -std=gnu11 -O2 "${warn[@]}" -D"$board" tests/stm32_teach.c runtime/learn/ghost_learn.c -lm -o "$work/teach-sim"
         "$work/teach-sim"
     done
     cc -std=gnu11 -O1 -w tests/stm32_hal.c "${learn[@]}" -o "$work/hal"
     "$work/hal"
+    cc -std=gnu11 -O1 -w tests/esp32s3_hal.c "${learn[@]}" -o "$work/hal-s3"
+    "$work/hal-s3"
 }
+
+flash_script() { bash tests/flash_esp32s3.sh; }
 
 example_syntax() {
     for src in examples/*.ghost; do
@@ -42,7 +47,7 @@ example_syntax() {
 }
 
 stm32_builds() {
-    command -v arm-none-eabi-gcc >/dev/null || { echo "Skipping STM32 link checks (arm-none-eabi-gcc missing)"; return 0; }
+    command -v arm-none-eabi-gcc >/dev/null || { echo "Skipping STM32 link checks (arm-none-eabi-gcc missing)"; return 77; }
     mkdir "$work/stm32"
     for src in examples/{blink,blink_hal,hello,edge_ai,learner,brain_selftest,teach}.ghost; do
         "$compiler" build "$src" --target stm32f411 -o "$work/stm32"
@@ -68,7 +73,16 @@ backends_agree() {
     "$work/brain-llvm" > "$work/brain-llvm.txt"
     cmp "$work/brain-c.txt" "$work/brain-llvm.txt"
     grep -q 'GHOST TEST PASS' "$work/brain-c.txt"
-    echo "C and LLVM backends agree"
+    "$compiler" c tests/print_types.ghost | sed 's/void main()/void ghost_main()/' > "$work/print.c"
+    cc -std=gnu11 -I runtime/esp32s3 "$work/print.c" tests/host_board.c "${learn[@]}" -o "$work/print-c"
+    "$compiler" llvm tests/print_types.ghost | sed 's/@main(/@ghost_main(/' > "$work/print.ll"
+    clang -Wno-override-module "$work/print.ll" tests/host_board.c "${learn[@]}" -o "$work/print-llvm"
+    printf -- '-5 200 -300 60000 -7 4000000000 -5000000000 -0.500000\r\n-4\r\n' > "$work/print.txt"
+    "$work/print-c" | cmp - "$work/print.txt"
+    "$work/print-llvm" | cmp - "$work/print.txt"
+    "$compiler" run tests/print_types.ghost > "$work/print-vm.txt"
+    head -2 "$work/print-vm.txt" | cmp - <(tr -d '\r' < "$work/print.txt")
+    echo "C backend, LLVM backend and VM agree"
 }
 
 have_emulator() {
@@ -76,15 +90,15 @@ have_emulator() {
         [[ -x ${GHOST_SIM:-$HOME/esp/ghost-sim}/qemu/qemu/bin/qemu-system-xtensa ]]
 }
 esp32s3_learning() {
-    have_emulator || { echo "Skipping ESP32-S3 emulation (Espressif QEMU missing)"; return 0; }
+    have_emulator || { echo "Skipping ESP32-S3 emulation (Espressif QEMU missing)"; return 77; }
     ./scripts/simulate-esp32s3.sh examples/brain_selftest.ghost 40
 }
 esp32s3_runtime() {
-    have_emulator || return 0
+    have_emulator || { echo "Skipping ESP32-S3 emulation (Espressif QEMU missing)"; return 77; }
     ./scripts/simulate-esp32s3.sh tests/board_check.ghost 40
 }
 
-checks=(learning_library stm32_registers example_syntax stm32_builds backends_agree
+checks=(learning_library flash_script driver_registers example_syntax stm32_builds backends_agree
     esp32s3_learning esp32s3_runtime)
 pids=()
 for check in "${checks[@]}"; do
@@ -94,7 +108,13 @@ done
 failed=0
 for i in "${!checks[@]}"; do
     status=ok
-    wait "${pids[$i]}" || { status=FAILED; failed=1; }
+    code=0
+    wait "${pids[$i]}" || code=$?
+    case $code in
+        0) ;;
+        77) status=skipped ;;
+        *) status=FAILED; failed=1 ;;
+    esac
     echo "=== ${checks[$i]}: $status"
     cat "$work/${checks[$i]}.log"
 done
