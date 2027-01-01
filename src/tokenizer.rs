@@ -609,6 +609,8 @@ impl<'a> Iterator for Tokenizer<'a> {
 pub fn tokenize(source: &str) -> Vec<Token> {
     let tokenizer = Tokenizer::new(source);
     let mut tokens: Vec<Token> = tokenizer.collect();
+    // Blank and comment-only lines add no meaning: keep one newline per run.
+    tokens.dedup_by(|b, a| b.kind == TokenKind::Newline && a.kind == TokenKind::Newline);
 
     // Calculate final indentation depth for DEDENTs
     let indent_count = tokens

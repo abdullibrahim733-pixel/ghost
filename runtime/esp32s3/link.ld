@@ -4,14 +4,15 @@ ENTRY(_start)
 
 MEMORY
 {
-    /* ESP32-S3 memory map (verified against TRM):
-     *   IRAM: SRAM1 instruction bus  — 0x4037_8000, 416KB total (use 192K)
-     *   DRAM: SRAM1 data bus         — 0x3FC8_8000, 416KB total (use 328K)
-     *   PSRAM: octal SPI PSRAM (N16R8) — 0x3C00_0000, 8MB
-     *   SRAM0 (0x4037_C000, 16KB) reserved for cache/RF — do not use
+    /* SRAM1 is one memory seen at two addresses: instruction 0x40378000 is
+     * the same byte as data 0x3FC88000. Code takes the first 128 KB and data
+     * the next 160 KB, so they cannot overwrite each other. Everything above
+     * 0x3FCD0000 is left to the boot ROM, which is still using it while it
+     * loads this image.
+     * PSRAM needs a driver that Ghost does not have yet.
      */
-    IRAM  (rwx) : ORIGIN = 0x40378000, LENGTH = 192K
-    DRAM  (rw)  : ORIGIN = 0x3FC88000, LENGTH = 328K
+    IRAM  (rx)  : ORIGIN = 0x40378000, LENGTH = 128K
+    DRAM  (rw)  : ORIGIN = 0x3FCA8000, LENGTH = 160K
     PSRAM (rw)  : ORIGIN = 0x3C000000, LENGTH = 8M
 }
 
@@ -28,29 +29,25 @@ SECTIONS
         . = ALIGN(4);
     } > IRAM
 
-    /* Code + read-only data */
+    /* Code only. Constants go to DRAM: byte reads from IRAM fault. */
     .text :
     {
         . = ALIGN(4);
         *(.literal .literal* .text .text*)
         . = ALIGN(4);
+    } > IRAM
+
+    /* The boot ROM loads this straight to its final address. */
+    .data :
+    {
+        . = ALIGN(4);
+        *(.data .data*)
+        . = ALIGN(4);
         *(.rodata .rodata*)
         . = ALIGN(4);
         *(.ghost.flash*)
         . = ALIGN(4);
-    } > IRAM
-
-    /* Data section — stored in IRAM, copied to DRAM */
-    _sidata = LOADADDR(.data);
-
-    .data :
-    {
-        . = ALIGN(4);
-        _sdata = .;
-        *(.data .data*)
-        . = ALIGN(4);
-        _edata = .;
-    } > DRAM AT > IRAM
+    } > DRAM
 
     /* BSS — zeroed at startup */
     .bss (NOLOAD) :

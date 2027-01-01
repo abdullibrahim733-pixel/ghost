@@ -48,31 +48,27 @@ fn compile_c_based(
     let runtime_dir = runtime_path(target)?;
     let opt_flag = format!("-O{}", opt_level.min(3));
 
-    // Step 2: Determine the C compiler based on target.
-    // IDF 5.x+ ships a unified toolchain: `xtensa-esp-elf-gcc` (covers esp32/s2/s3).
-    // Legacy pre-5.x toolchains used per-target names; try unified first, then legacy.
-    let (cc, _triple_flag) = match target {
-        Target::Esp32 | Target::Esp32s3 => ("xtensa-esp-elf-gcc", ""),
+    // Step 2: Find the compiler. The chip-named driver selects the matching core
+    // and libgcc by itself. The unified name needs -mdynconfig for the same.
+    let (chip_cc, dynconfig) = match target {
+        Target::Esp32 => ("xtensa-esp32-elf-gcc", "-mdynconfig=xtensa_esp32.so"),
+        Target::Esp32s3 => ("xtensa-esp32s3-elf-gcc", "-mdynconfig=xtensa_esp32s3.so"),
         _ => return Err("Unsupported target for C-based compilation".into()),
     };
-    let cc_legacy = match target {
-        Target::Esp32 => Some("xtensa-esp32-elf-gcc"),
-        Target::Esp32s3 => Some("xtensa-esp32s3-elf-gcc"),
-        _ => None,
-    };
-
-    // Check if toolchain exists (try unified name, then legacy)
-    let cc_available: Option<&str> = [Some(cc), cc_legacy].into_iter().flatten().find(|c| {
+    let runs = |c: &str| {
         Command::new(c)
             .arg("--version")
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
-    });
-    let cc = cc_available.ok_or_else(|| format!(
-        "no Xtensa compiler found for {}. Install the Espressif GCC toolchain and add its bin directory to PATH",
-        target.default_cpu()
-    ))?;
+    };
+    let cc = [chip_cc, "xtensa-esp-elf-gcc"]
+        .into_iter()
+        .find(|c| runs(c))
+        .ok_or_else(|| format!(
+            "no Xtensa compiler found for {}. Install the Espressif GCC toolchain and add its bin directory to PATH",
+            target.default_cpu()
+        ))?;
 
     let elf_path = out_dir.join(format!("{}.elf", name));
     let bin_path = out_dir.join(format!("{}.bin", name));
@@ -85,8 +81,7 @@ fn compile_c_based(
     let mut compile_cmd = Command::new(cc);
     compile_cmd
         .arg(&opt_flag)
-        .arg("-ffunction-sections")
-        .arg("-fdata-sections")
+        .args(C_FLAGS)
         .arg("-nostartfiles")
         .arg("-nostdlib")
         .arg("-Wl,--gc-sections")
@@ -99,39 +94,15 @@ fn compile_c_based(
     // Include path for the runtime HAL header (ghost_rt.h)
     compile_cmd.arg("-I").arg(&runtime_dir);
 
-    // Xtensa-specific flags: call0 ABI (simpler bare-metal startup, no
-    // register-window machinery) and long calls (call0 has a limited range;
-    // -mlongcalls relaxes call/branch sequences to l32r).
-    //
-    // Core selection: the unified xtensa-esp-elf toolchain has no -mcpu flag;
-    // the target core is selected via -mdynconfig=<path>/xtensa_esp32s3.so.
-    // The .so lives in <toolchain_root>/lib/, where toolchain_root is two
-    // dirs up from the gcc binary (bin/ → root/).
-    match target {
-        Target::Esp32 | Target::Esp32s3 => {
-            compile_cmd.arg("-mabi=call0").arg("-mlongcalls");
-            // Resolve compiler path: `which cc` then canonicalize
-            let cc_resolved = Command::new("which")
-                .arg(cc)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .and_then(|p| std::fs::canonicalize(&p).ok())
-                .unwrap_or_else(|| std::path::PathBuf::from(cc));
-            let dyn_name = match target {
-                Target::Esp32 => "xtensa_esp32.so",
-                _ => "xtensa_esp32s3.so",
-            };
-            // <root>/lib/<dyn_name> — root is two levels up from bin/<cc>
-            if let Some(root) = cc_resolved.parent().and_then(|p| p.parent()) {
-                let dyn_path = root.join("lib").join(dyn_name);
-                if dyn_path.exists() {
-                    compile_cmd.arg(format!("-mdynconfig={}", dyn_path.display()));
-                }
-            }
-        }
-        _ => {}
+    // The ABI must match Espressif's libgcc, which uses register windows.
+    // -mlongcalls removes the limit on call distance.
+    compile_cmd.arg("-mlongcalls");
+    if matches!(target, Target::Esp32) {
+        // The original ESP32's startup code still expects call0.
+        compile_cmd.arg("-mabi=call0");
+    }
+    if cc != chip_cc {
+        compile_cmd.arg(dynconfig);
     }
 
     // Add source files
@@ -143,6 +114,8 @@ fn compile_c_based(
     if rt_c.exists() {
         compile_cmd.arg(&rt_c);
     }
+
+    compile_cmd.args(learn_sources());
 
     // Add linker flags for ESP32-S3 specific libraries if available
     // (libgcc is needed for integer division, etc.)
@@ -159,20 +132,26 @@ fn compile_c_based(
 
     // The boot ROM requires a chip-specific image header. A flat objcopy
     // payload is not a bootable ESP image.
-    let image = Command::new("esptool.py")
-        .args(["--chip", target.default_cpu(), "elf2image", "--output"])
-        .arg(&bin_path)
-        .arg(&elf_path)
-        .output()
-        .map_err(|e| format!("failed to run esptool.py: {e}"))?;
+    let elf2image = |tool: &str| {
+        Command::new(tool)
+            .args(["--chip", target.default_cpu(), "elf2image"])
+            .args(["--flash_mode", "dio", "--output"])
+            .arg(&bin_path)
+            .arg(&elf_path)
+            .output()
+    };
+    // esptool 5 renamed the command; older installs only have esptool.py.
+    let image = elf2image("esptool")
+        .or_else(|_| elf2image("esptool.py"))
+        .map_err(|e| format!("failed to run esptool: {e}"))?;
     if !image.status.success() {
         return Err(format!(
-            "esptool.py elf2image failed: {}",
+            "esptool elf2image failed: {}",
             String::from_utf8_lossy(&image.stderr)
         ));
     }
     if !matches!(std::fs::metadata(&bin_path), Ok(m) if m.len() > 0) {
-        return Err("esptool.py did not produce a binary".into());
+        return Err("esptool did not produce a binary".into());
     }
 
     Ok(CompileResult { elf_path, bin_path })
@@ -254,6 +233,7 @@ fn compile_llvm_based(
         };
         let cc_output = cc_cmd
             .arg("-Os")
+            .args(C_FLAGS)
             .arg("-c")
             .arg(&rt_c)
             .arg("-o")
@@ -264,6 +244,28 @@ fn compile_llvm_based(
         if !cc_output.status.success() {
             let stderr = String::from_utf8_lossy(&cc_output.stderr);
             return Err(format!("C runtime compile failed: {}", stderr));
+        }
+    }
+
+    let mut learn_objs = Vec::new();
+    if target.is_arm() {
+        for src in learn_sources() {
+            let obj = obj_path.with_file_name(src.with_extension("o").file_name().unwrap());
+            let result = Command::new("arm-none-eabi-gcc")
+                .args(["-mcpu=cortex-m4", "-mthumb", "-Os", "-c"])
+                .args(C_FLAGS)
+                .arg(&src)
+                .arg("-o")
+                .arg(&obj)
+                .output()
+                .map_err(|e| format!("failed to compile the learning library: {e}"))?;
+            if !result.status.success() {
+                return Err(format!(
+                    "learning library compile failed: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                ));
+            }
+            learn_objs.push(obj);
         }
     }
 
@@ -286,6 +288,7 @@ fn compile_llvm_based(
         if rt_obj.exists() {
             link_cmd.arg(&rt_obj);
         }
+        link_cmd.args(&learn_objs);
         link_cmd.arg("-lgcc");
     } else {
         link_cmd
@@ -327,6 +330,19 @@ fn compile_llvm_based(
     }
 
     Ok(CompileResult { elf_path, bin_path })
+}
+
+/// Every function gets its own section so unused ones are dropped at link time.
+const C_FLAGS: [&str; 4] = [
+    "-std=gnu11",
+    "-ffreestanding",
+    "-ffunction-sections",
+    "-fdata-sections",
+];
+
+fn learn_sources() -> [PathBuf; 2] {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime/learn");
+    [dir.join("ghost_learn.c"), dir.join("ghost_brain.c")]
 }
 
 fn runtime_path(target: &Target) -> Result<PathBuf, String> {

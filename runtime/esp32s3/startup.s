@@ -1,16 +1,10 @@
-/* Ghost Runtime — ESP32-S3 Startup (Xtensa LX7)
+/* Ghost Runtime — ESP32-S3 startup (Xtensa LX7, windowed ABI)
  *
- * Minimal bare-metal startup for the call0 ABI:
- *   - Set up stack pointer from _estack (top of DRAM)
- *   - Disable interrupts
- *   - Copy .data from load address to VMA
- *   - Zero .bss
- *   - Call Ghost main()
- *
- * NOTE: 32-bit addresses must be loaded with l32r (literal pool) —
- * movi only supports ±128 range immediates on Xtensa.
+ * The boot ROM loads the image into RAM and jumps to _start. Code and data
+ * are already in place, so this sets up the CPU, clears .bss and calls main.
+ * The boot ROM's exception vectors stay active. They spill and refill register
+ * windows, and print a register dump if the program crashes.
  */
-
     .section .isr_vector, "ax"
     .align 4
     .globl _start
@@ -18,87 +12,55 @@
 _start:
     j Reset_Handler
 
-    /* Placeholder exception vectors (bare-metal: loop forever) */
-    .align 4
-    .word _bad_interrupt    /* DebugVector   */
-    .word _bad_interrupt    /* NMI           */
-    .word _bad_interrupt    /* KernelInt     */
-    .word _bad_interrupt    /* UserInt       */
-    .word _bad_interrupt    /* DoubleExcl    */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-    .word _bad_interrupt    /* Reserved      */
-
-/* Literal pool for 32-bit addresses */
-    .section .literal, "a"
+    .section .text.Reset_Handler, "ax"
+    /* l32r reaches backwards only: constants must come before the code. */
     .align 4
 .L_estack:  .word _estack
-.L_sdata:   .word _sdata
-.L_edata:   .word _edata
-.L_sidata:  .word _sidata
 .L_sbss:    .word _sbss
 .L_ebss:    .word _ebss
+.L_init:    .word ghost_init
+.L_main:    .word main
+.L_ps:      .word 0x4002F     /* windows on, user mode, interrupts masked */
 
-    .section .text.Reset_Handler, "ax"
-    .type Reset_Handler, @function
     .align 4
+    .type Reset_Handler, @function
 Reset_Handler:
-    /* Set up stack pointer: a1 = _estack */
+    /* Forget the boot ROM's call frames: one live window, number 0. */
+    movi a2, 0x2F            /* interrupts masked, windows off */
+    wsr.ps a2
+    rsync
+    movi a2, 1
+    movi a3, 0
+    wsr.windowstart a2
+    wsr.windowbase a3
+    rsync
     l32r a1, .L_estack
+    addi a1, a1, -32         /* room for the window spill area */
+    movi a0, 0               /* end of backtrace */
+    l32r a2, .L_ps
+    wsr.ps a2
+    rsync
 
-    /* Disable interrupts (clear PS.INTLEVEL + EXCM) */
-    rsr a0, PS
-    movi a2, -16              /* ~0x00000F */
-    and a0, a0, a2
-    wsr a0, PS
-    isync
+    /* Enable the floating-point unit (coprocessor 0). */
+    movi a2, 1
+    wsr.cpenable a2
+    rsync
 
-    /* Copy .data from load address (IRAM/flash) to VMA (DRAM) */
-    l32r a2, .L_sdata
-    l32r a3, .L_edata
-    l32r a4, .L_sidata
-    bgeu a2, a3, .L_zero_bss
-
-.L_copy_data:
-    l32i a5, a4, 0
-    s32i a5, a2, 0
-    addi a2, a2, 4
-    addi a4, a4, 4
-    bltu a2, a3, .L_copy_data
-
-    /* Zero .bss */
-.L_zero_bss:
     l32r a2, .L_sbss
     l32r a3, .L_ebss
-    bgeu a2, a3, .L_call_main
-    movi a5, 0
-
+    movi a4, 0
 .L_bss_loop:
-    s32i a5, a2, 0
+    bgeu a2, a3, .L_bss_done
+    s32i a4, a2, 0
     addi a2, a2, 4
-    bltu a2, a3, .L_bss_loop
+    j .L_bss_loop
+.L_bss_done:
 
-    /* Call Ghost main() (call0 ABI) */
-.L_call_main:
-    call0 main
+    l32r a8, .L_init
+    callx8 a8
+    l32r a8, .L_main
+    callx8 a8
 
-    /* Halt if main returns */
 .L_halt:
-    waiti 0
+    waiti 15
     j .L_halt
-
-/* Bad interrupt handler — catches unhandled interrupts/exceptions */
-    .section .text._bad_interrupt, "ax"
-    .type _bad_interrupt, @function
-    .align 4
-_bad_interrupt:
-    waiti 0
-    j _bad_interrupt

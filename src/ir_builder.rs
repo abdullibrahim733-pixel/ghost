@@ -188,7 +188,7 @@ impl IrBuilder {
                 plastic,
                 ..
             } => {
-                let ir_typ = if let Some(t) = typ {
+                let mut ir_typ = if let Some(t) = typ {
                     self.resolve_ast_type(Some(t))
                 } else if let Some(init_expr) = init {
                     self.infer_expr_type(Some(init_expr.as_ref()))
@@ -196,6 +196,11 @@ impl IrBuilder {
                     IrType::Infer
                 };
                 let ir_init = init.as_ref().map(|e| self.lower_expr(e.as_ref()));
+                // Literals and names are settled above. Take the type of anything
+                // else, such as `x * 0.5`, from the lowered expression.
+                if let (IrType::Infer, Some(value)) = (&ir_typ, &ir_init) {
+                    ir_typ = self.expr_type(value);
+                }
                 self.locals.insert(name.name.clone(), ir_typ.clone());
                 IrStmt::VarDecl(
                     name.name.clone(),
@@ -316,7 +321,8 @@ impl IrBuilder {
             }
             Expr::UnOp { op, expr, .. } => {
                 let e = self.lower_expr(expr.as_ref());
-                IrExpr::Unary(self.lower_unop(op), Box::new(e), IrType::Infer)
+                let typ = self.expr_type(&e);
+                IrExpr::Unary(self.lower_unop(op), Box::new(e), typ)
             }
             Expr::Call { callee, args, .. } => {
                 if let Expr::FieldAccess {

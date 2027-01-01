@@ -483,7 +483,18 @@ impl LlvmEmitter {
                     IrType::Bool => "i1".to_string(),
                     _ => lt,
                 };
+                let float = matches!(operand_lt.as_str(), "float" | "double");
                 let (op_str, needs_type) = match op {
+                    IrBinOp::Eq if float => ("fcmp oeq".to_string(), true),
+                    IrBinOp::Ne if float => ("fcmp une".to_string(), true),
+                    IrBinOp::Lt if float => ("fcmp olt".to_string(), true),
+                    IrBinOp::Le if float => ("fcmp ole".to_string(), true),
+                    IrBinOp::Gt if float => ("fcmp ogt".to_string(), true),
+                    IrBinOp::Ge if float => ("fcmp oge".to_string(), true),
+                    IrBinOp::Add if float => (format!("fadd {res_lt}"), false),
+                    IrBinOp::Sub if float => (format!("fsub {res_lt}"), false),
+                    IrBinOp::Mul if float => (format!("fmul {res_lt}"), false),
+                    IrBinOp::Div if float => (format!("fdiv {res_lt}"), false),
                     IrBinOp::Eq => ("icmp eq".to_string(), true),
                     IrBinOp::Ne => ("icmp ne".to_string(), true),
                     IrBinOp::Lt => ("icmp slt".to_string(), true),
@@ -519,6 +530,22 @@ impl LlvmEmitter {
                 }
                 tmp
             }
+            IrExpr::Unary(op, inner, _) => {
+                let typ = self.ir_expr_to_llvm_type(inner);
+                let value = self.ir_expr_to_llvm(out, var_count, inner);
+                let tmp = format!("%unop.{}", *var_count);
+                *var_count += 1;
+                let operation = match op {
+                    IrUnOp::Neg if matches!(typ.as_str(), "float" | "double") => {
+                        format!("fneg {typ} {value}")
+                    }
+                    IrUnOp::Neg => format!("sub {typ} 0, {value}"),
+                    IrUnOp::Not => format!("xor i1 {value}, true"),
+                    IrUnOp::BitNot => format!("xor {typ} {value}, -1"),
+                };
+                out.push_str(&format!("  {tmp} = {operation}\n"));
+                tmp
+            }
             IrExpr::Field(recv, field, _) => {
                 let recv_str = self.ir_expr_to_llvm(out, var_count, recv);
                 format!(
@@ -552,8 +579,28 @@ impl LlvmEmitter {
                         )
                     })
                     .collect();
-                // Bare-metal console stubs have no parameters. Argument side effects ran above.
+                // Each argument goes to the console function for its type.
                 let args = if matches!(name.as_str(), "print" | "println") {
+                    for arg in &arg_strs {
+                        let (typ, value) = arg.split_once(' ').unwrap();
+                        match typ {
+                            "ptr" => out
+                                .push_str(&format!("  call void @ghost_print_str(ptr {value})\n")),
+                            "float" => out.push_str(&format!(
+                                "  call void @ghost_print_float(float {value})\n"
+                            )),
+                            "i1" | "i8" | "i16" => {
+                                let tmp = format!("%print.{}", *var_count);
+                                *var_count += 1;
+                                out.push_str(&format!(
+                                    "  {tmp} = zext {typ} {value} to i32\n  call void @ghost_print_int(i32 {tmp})\n"
+                                ));
+                            }
+                            _ => out.push_str(&format!(
+                                "  call void @ghost_print_int({typ} {value})\n"
+                            )),
+                        }
+                    }
                     String::new()
                 } else {
                     arg_strs.join(", ")
@@ -764,6 +811,9 @@ pub fn emit(module: &IrModule, target: &Target) -> String {
     out.push_str("declare void @ghost_punish(ptr, i32, float)\n");
     out.push_str("declare void @ghost_mutate_lifecycle(ptr, i32, float)\n");
     out.push_str("declare void @ghost_tensor_show(ptr, i32)\n");
+    out.push_str("declare void @ghost_print_str(ptr)\n");
+    out.push_str("declare void @ghost_print_int(i32)\n");
+    out.push_str("declare void @ghost_print_float(float)\n");
     out.push_str("\n");
 
     emitter.emit_string_globals(&mut out);

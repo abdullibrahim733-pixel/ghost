@@ -330,11 +330,11 @@ fn ir_expr_to_c(expr: &IrExpr) -> String {
         }
         IrExpr::Call(name, args, _) => {
             let arg_strs: Vec<String> = args.iter().map(|a| ir_expr_to_c(a)).collect();
-            // Board console stubs take no arguments. Keep argument side effects.
+            // Each argument goes to the console function for its type.
             if matches!(name.as_str(), "print" | "println") && !args.is_empty() {
                 let effects = arg_strs
                     .iter()
-                    .map(|a| format!("(void)({a})"))
+                    .map(|a| format!("ghost_print({a})"))
                     .collect::<Vec<_>>();
                 return format!("({}, {}())", effects.join(", "), name);
             }

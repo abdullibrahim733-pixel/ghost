@@ -336,6 +336,23 @@ pub(crate) fn builtins_map() -> HashMap<&'static str, BuiltinInfo> {
             return_type: void.clone(),
         },
     );
+    // Analog input and on-device learning (runtime/learn/ghost_brain.h)
+    for (name, param_count) in [
+        ("adc_read", 1),
+        ("brain_init", 2),
+        ("brain_sample", 1),
+        ("brain_act", 0),
+        ("brain_predict", 0),
+        ("brain_reward", 1),
+    ] {
+        m.insert(
+            name,
+            BuiltinInfo {
+                param_count,
+                return_type: i32.clone(),
+            },
+        );
+    }
     // I2C bit-bang (for MCP23017)
     m.insert(
         "i2c_init_pins",

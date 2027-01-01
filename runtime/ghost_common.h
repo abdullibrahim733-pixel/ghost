@@ -1,6 +1,7 @@
 #ifndef GHOST_COMMON_H
 #define GHOST_COMMON_H
 #include <stdint.h>
+#include "learn/ghost_brain.h"
 
 void ghost_wait_ms(uint32_t ms);
 void ghost_reward(float *weights, uint32_t len, float amount);
@@ -13,6 +14,14 @@ int gpio_read(int pin);
 int random(void);
 int random_int(int max);
 int millis(void);
+int adc_read(int pin); /* 0..4095, or -1 if unsupported or not responding */
 int print(void);
 int println(void);
+void ghost_print_str(const char *s);
+void ghost_print_int(int v);
+void ghost_print_float(float v);
+#define ghost_print(v) _Generic((v), \
+    char *: ghost_print_str, const char *: ghost_print_str, \
+    float: ghost_print_float, double: ghost_print_float, \
+    default: ghost_print_int)(v)
 #endif

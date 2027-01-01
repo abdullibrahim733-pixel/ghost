@@ -219,6 +219,30 @@ impl Vm {
             }
             Value::Int(-1)
         });
+        // No sensor on the host: a quiet input at mid-scale with a little noise.
+        builtins.insert("adc_read".to_string(), |_args| {
+            Value::Int(2023 + (rand() * 50.0) as i64)
+        });
+        // The same C library that runs on the boards. Arguments out of i32 range
+        // become i32::MIN, which the library rejects.
+        builtins.insert("brain_init".to_string(), |args| {
+            let (window, actions) = (brain_arg(args, 0), brain_arg(args, 1));
+            Value::Int(unsafe { brain_init(window, actions) } as i64)
+        });
+        builtins.insert("brain_sample".to_string(), |args| {
+            let value = brain_arg(args, 0);
+            Value::Int(unsafe { brain_sample(value) } as i64)
+        });
+        builtins.insert("brain_act".to_string(), |_args| {
+            Value::Int(unsafe { brain_act() } as i64)
+        });
+        builtins.insert("brain_predict".to_string(), |_args| {
+            Value::Int(unsafe { brain_predict() } as i64)
+        });
+        builtins.insert("brain_reward".to_string(), |args| {
+            let percent = brain_arg(args, 0);
+            Value::Int(unsafe { brain_reward(percent) } as i64)
+        });
         builtins.insert("tensor".to_string(), |args| {
             let shape: Vec<usize> = args.iter().map(|a| a.as_int() as usize).collect();
             let total: usize = shape.iter().product();
@@ -782,11 +806,37 @@ fn flatten_index(idxs: &[usize], shape: &[usize]) -> usize {
     idx
 }
 
+extern "C" {
+    fn brain_init(window: i32, actions: i32) -> i32;
+    fn brain_sample(value: i32) -> i32;
+    fn brain_act() -> i32;
+    fn brain_predict() -> i32;
+    fn brain_reward(percent: i32) -> i32;
+}
+
+fn brain_arg(args: &[Value], index: usize) -> i32 {
+    args.get(index)
+        .and_then(|a| i32::try_from(a.as_int()).ok())
+        .unwrap_or(i32::MIN)
+}
+
+/// Uniform in [0, 1). xorshift64, seeded once per thread from the clock.
 fn rand() -> f64 {
+    use std::cell::Cell;
     use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos() as f64;
-    (nanos / 1_000_000_000.0).fract()
+    thread_local!(static STATE: Cell<u64> = Cell::new(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64
+            | 1
+    ));
+    STATE.with(|state| {
+        let mut x = state.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        state.set(x);
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    })
 }
